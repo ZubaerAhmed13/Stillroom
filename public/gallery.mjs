@@ -26,17 +26,18 @@ export function adjacentItem(items, id, step) {
 }
 
 export function swipeStep(x, y) {
-  const [distance, cross] = Math.abs(y) > Math.abs(x) ? [y, x] : [x, y];
-  if (Math.abs(distance) < 42 || Math.abs(distance) < Math.abs(cross) * 1.4) return 0;
-  return distance < 0 ? 1 : -1;
+  // Reels use vertical, YouTube-Shorts-style navigation only.
+  if (Math.abs(y) < 48 || Math.abs(y) < Math.abs(x) * 1.25) return 0;
+  return y < 0 ? 1 : -1;
 }
 
 export function verticalKeyStep(key, keyCode) {
-  if (key === 'ArrowUp' || key === 'Up') return -1;
-  if (key === 'ArrowDown' || key === 'Down') return 1;
-  if (key && key !== 'Unidentified') return 0;
-  if (keyCode === 38) return -1;
-  return keyCode === 40 ? 1 : 0;
+  // Browser arrows and Android projector / TV D-pad keys.
+  if (key === 'ArrowUp' || key === 'Up' || key === 'DPAD_UP' || key === 'DPadUp') return -1;
+  if (key === 'ArrowDown' || key === 'Down' || key === 'DPAD_DOWN' || key === 'DPadDown') return 1;
+  if (keyCode === 19 || keyCode === 38) return -1; // Android DPAD_UP / ArrowUp
+  if (keyCode === 20 || keyCode === 40) return 1;  // Android DPAD_DOWN / ArrowDown
+  return 0;
 }
 
 export function shuffleMedia(media, previousId, random = Math.random) {

@@ -26,10 +26,6 @@ const icons = {
   photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="15.5" cy="8.5" r="1.5"/><path d="m3 17 5-6 4 4 2-2 7 6"/>',
   video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3V9Z"/>',
   play: '<path d="m9 5 11 7-11 7V5Z" fill="currentColor" stroke="none"/>',
-  pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
-  volume: '<path d="M11 5 6 9H3v6h3l5 4V5Zm4 4a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/>',
-  mute: '<path d="M11 5 6 9H3v6h3l5 4V5Zm4 4 6 6m0-6-6 6"/>',
-  expand: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>',
   exit: '<path d="M11 4H4v16h7m-1-8h11m-4-4 4 4-4 4"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
@@ -135,6 +131,7 @@ function render() {
           <button class="nav-item" type="button" data-action="nav" data-id="discover" ${state.view === 'discover' ? 'aria-current="page"' : ''}>${icon('discover')}<span>Discover</span></button>
           <button class="nav-item" type="button" data-action="nav" data-id="library" ${state.view === 'library' ? 'aria-current="page"' : ''}>${icon('library')}<span>Library</span></button>
           <button class="nav-item" type="button" data-action="search">${icon('search')}<span>Search</span></button>
+
           ${isOwner() ? `<button class="nav-item" type="button" data-action="nav" data-id="manage" ${managing ? 'aria-current="page"' : ''}>${icon('manage')}<span>Manage</span></button>` : ''}
         </nav>
         <div class="sidebar-foot">
@@ -481,61 +478,83 @@ function stepViewer(step) {
   if (item) showMedia(item);
 }
 
-function toggleViewerPlayback() {
-  const video = dialog.querySelector('#viewer video');
-  if (!video) return;
-  if (video.paused) video.play().catch(() => flash('Press Play to begin playback on this device.'));
-  else video.pause();
+let tvDebugPanel = null;
+let tvDebugLastMove = 0;
+function tvDebugReport(label, details) {
+  if (!(new URLSearchParams(location.search).get('tvdebug') === '1' || localStorage.getItem('stillroom-remote-diagnostics') === '1') || !tvDebugPanel) return;
+  const lines = [label, ...Object.entries(details).map(([key, value]) => key + ': ' + value)];
+  const previous = tvDebugPanel.textContent.split('\n');
+  tvDebugPanel.textContent = [...lines, '', ...previous.slice(0, 9)].join('\n');
 }
-function syncViewerControls(video) {
-  if (!video?.isConnected) return;
-  const playback = dialog.querySelector('[data-action="viewer-toggle"]');
-  if (playback) {
-    playback.innerHTML = icon(video.paused ? 'play' : 'pause') + (video.paused ? ' Play' : ' Pause');
-    playback.setAttribute('aria-label', video.paused ? 'Play video' : 'Pause video');
-  }
-  const sound = dialog.querySelector('[data-action="viewer-mute"]');
-  if (sound) {
-    sound.innerHTML = icon(video.muted ? 'mute' : 'volume') + (video.muted ? ' Unmute' : ' Sound');
-    sound.setAttribute('aria-label', video.muted ? 'Unmute video' : 'Mute video');
-  }
+if (new URLSearchParams(location.search).get('tvdebug') === '1' || localStorage.getItem('stillroom-remote-diagnostics') === '1') {
+  window.addEventListener('keydown', event => tvDebugReport('REMOTE KEY', { key: event.key, code: event.code, keyCode: event.keyCode, target: event.target?.tagName, defaultPrevented: event.defaultPrevented }), true);
+  window.addEventListener('keyup', event => tvDebugReport('KEY UP', { key: event.key, code: event.code, keyCode: event.keyCode }), true);
+  window.addEventListener('pointerdown', event => tvDebugReport('POINTER DOWN', { type: event.pointerType, button: event.button, buttons: event.buttons, x: Math.round(event.clientX), y: Math.round(event.clientY), target: event.target?.tagName }), true);
+  window.addEventListener('pointerup', event => tvDebugReport('POINTER UP', { type: event.pointerType, button: event.button, buttons: event.buttons, x: Math.round(event.clientX), y: Math.round(event.clientY), target: event.target?.tagName }), true);
+  window.addEventListener('pointermove', event => { const now = Date.now(); if (now - tvDebugLastMove < 300) return; tvDebugLastMove = now; tvDebugReport('POINTER MOVE', { type: event.pointerType, buttons: event.buttons, x: Math.round(event.clientX), y: Math.round(event.clientY), target: event.target?.tagName }); }, true);
+  window.addEventListener('click', event => tvDebugReport('CLICK', { button: event.button, x: Math.round(event.clientX), y: Math.round(event.clientY), target: event.target?.tagName, class: String(event.target?.className || '').slice(0,70) }), true);
 }
-document.addEventListener('fullscreenchange', () => {
-  const button = dialog.querySelector('[data-action="viewer-fullscreen"]');
-  if (button) button.innerHTML = icon('expand') + (document.fullscreenElement ? ' Exit full screen' : ' Full screen');
-});
-dialog.addEventListener('keydown', event => {
+
+function isTvRemoteMode() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('tv') === '1') { try { sessionStorage.setItem('stillroom-tv-mode', '1'); } catch {} return true; }
+  try { if (sessionStorage.getItem('stillroom-tv-mode') === '1') return true; } catch {}
+  const ua = navigator.userAgent || '';
+  if (/(smart[- ]?tv|tizen|web0s|webos|hbbtv|\bAFT[A-Z0-9]+\b|google ?tv|android tv|bravia|viera|roku|appletv|tvos|netcast|vidaa|fire tv)/i.test(ua)) return true;
+  if (/Android/i.test(ua) && !/Mobile/i.test(ua)) return true;
+  const sw = window.screen?.width || window.innerWidth || 0;
+  const sh = window.screen?.height || window.innerHeight || 0;
+  const width = Math.max(sw, window.innerWidth || 0);
+  const shortSide = Math.min(sw || width, sh || window.innerHeight || 0);
+  // Projectors and TVs are typically landscape, wide canvases; do not require coarse touch.
+  return width >= 1100 && shortSide >= 550 && width / Math.max(shortSide, 1) >= 1.25;
+}
+
+document.addEventListener('keydown', event => {
   if (!viewing || editor.open || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      event.target.closest('input, select, textarea, [contenteditable], .viewer-info[open]')) return;
-  if (['Backspace', 'BrowserBack', 'GoBack', 'Return'].includes(event.key)) {
-    event.preventDefault();
-    closeDialog();
-    return;
+      event.target?.closest?.('input, select, textarea, [contenteditable], .viewer-info[open]')) return;
+  const tvRemote = isTvRemoteMode() && viewing.items.some(item => item.kind === 'video');
+  if (tvRemote) {
+    clearTimeout(dialog._tvIdleTimer);
+    dialog.classList.remove('tv-pointer-idle');
+    dialog.classList.add('tv-pointer-active');
+    dialog._tvIdleTimer = setTimeout(() => { dialog.classList.remove('tv-pointer-active'); dialog.classList.add('tv-pointer-idle'); }, 2000);
   }
-  const vertical = verticalKeyStep(event.key, event.keyCode);
-  if (vertical) {
+  const key = event.key;
+  const keyCode = event.keyCode || event.which || 0;
+  const playPauseKey = ['Enter', ' ', 'Select', 'Accept', 'MediaPlayPause', 'PlayPause'].includes(key) || keyCode === 13 || keyCode === 23 || keyCode === 66 || keyCode === 179;
+  const playKey = key === 'MediaPlay' || keyCode === 415;
+  const pauseKey = key === 'MediaPause';
+  if (tvRemote && (playPauseKey || playKey || pauseKey)) {
     event.preventDefault();
-    if (!event.repeat) stepViewer(vertical);
-    return;
-  }
-  if (['MediaPlayPause', 'MediaPlay', 'MediaPause'].includes(event.key)) {
-    event.preventDefault();
+    event.stopPropagation();
     const video = dialog.querySelector('#viewer video');
-    if (video && (event.key === 'MediaPlayPause' || (event.key === 'MediaPlay' && video.paused) ||
-        (event.key === 'MediaPause' && !video.paused))) toggleViewerPlayback();
-    return;
-  }
-  if ([' ', 'Enter', 'Select', 'OK'].includes(event.key) && !event.target.closest('button, summary, a, video')) {
-    if (dialog.querySelector('#viewer video')) {
-      event.preventDefault();
-      toggleViewerPlayback();
+    if (video) {
+      if (playKey) video.play().catch(() => {});
+      else if (pauseKey) video.pause();
+      else if (video.paused) video.play().catch(() => {});
+      else video.pause();
     }
     return;
   }
-  if (event.target.closest('video')) return;
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  // Physical TV/projector remotes send D-pad key events, not touch swipes.
+  // Handle vertical navigation whenever the media viewer is open; mobile touch
+  // gestures remain unchanged and do not generate these key events.
+  const vertical = verticalKeyStep(key, keyCode) || verticalKeyStep(event.code || '', keyCode);
+  if (vertical) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) stepViewer(vertical);
+    return;
+  }
+  if (tvRemote && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+    event.preventDefault();
+    return;
+  }
+  if (event.target?.closest?.('video')) return;
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight') return;
   event.preventDefault();
-  stepViewer(event.key === 'ArrowLeft' ? -1 : 1);
+  stepViewer(key === 'ArrowLeft' ? -1 : 1);
 }, { capture: true });
 
 function viewerDetails(item) {
@@ -562,53 +581,129 @@ async function showMedia(item, { origin, fromDiscovery = false } = {}) {
     ? `<button class="button quiet viewer-auto" type="button" data-action="viewer-auto" aria-pressed="${viewing.automatic}">Auto-next</button>` : '';
   const favouriteButton = isOwner() ? `<button class="icon-button viewer-favourite" type="button" data-action="favourite" data-id="${item.id}" aria-label="Favourite" title="Favourite" aria-pressed="${item.favourite}">${icon('heart')}</button>` : '';
   const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.action : null;
-  const currentCollection = state.collections.find(entry => entry.id === item.collectionId);
   openDialog(item.title, `
-    <div class="tv-viewer-frame">
-      <div id="viewer" class="viewer"><p role="status">Opening media…</p></div>
-      <aside class="tv-viewer-side" aria-label="Current media and playback controls">
-        <div class="tv-viewer-top"><span class="tv-wordmark">STILLROOM <b>WATCH</b></span><span>${position + 1} / ${items.length}</span></div>
-        <div class="tv-viewer-copy">
-          <span class="tv-type">${item.kind === 'video' ? 'VIDEO' : 'PHOTO'}${viewing.fromDiscovery ? ' · DISCOVER' : ''}</span>
-          <h3>${escapeHtml(item.title)}</h3>
-          <p>${date(item.created)} · ${bytes(item.size)}</p>
-          ${currentCollection ? '<p>Collection · ' + escapeHtml(currentCollection.name) + '</p>' : ''}
-          ${item.description ? '<p class="tv-description">' + escapeHtml(item.description) + '</p>' : ''}
-        </div>
-        <div class="tv-player-actions">
-          ${item.kind === 'video' ? '<button class="button secondary tv-player-button" type="button" data-action="viewer-toggle" aria-label="Pause video">' + icon('pause') + ' Pause</button><button class="button secondary tv-player-button" type="button" data-action="viewer-mute" aria-label="Mute video">' + icon('volume') + ' Sound</button>' : ''}
-          <button class="button secondary tv-player-button" type="button" data-action="viewer-fullscreen" aria-label="Full screen">${icon('expand')} Full screen</button>
-        </div>
-        <footer class="viewer-foot">
+    <div id="viewer" class="viewer"><p role="status">Opening media…</p></div>
+    <footer class="viewer-foot">
       <button class="button secondary viewer-step" type="button" data-action="viewer-previous" aria-keyshortcuts="ArrowUp ArrowLeft" ${position <= 0 ? 'disabled' : ''}>${icon('previous')} <span>Previous</span></button>
       <div class="viewer-meta">
         <span>${position + 1} / ${items.length}</span>
         <details class="viewer-info"><summary>Details</summary><div class="viewer-detail-content">${viewerDetails(item)}</div></details>
       </div>
       <button class="button secondary viewer-step" type="button" data-action="viewer-next" aria-keyshortcuts="ArrowDown ArrowRight" ${position === items.length - 1 ? 'disabled' : ''}><span>Next</span> ${icon('next')}</button>
-          <p class="viewer-message form-message" role="status"></p>
-        </footer>
-        <p class="tv-remote-hint">TV remote: ↑ previous · ↓ next · OK play/pause</p>
-      </aside>
-    </div>`, 'media-dialog tv-media-dialog', autoButton + favouriteButton);
-  const focusTarget = item.kind === 'photo' && ['viewer-previous', 'viewer-next'].includes(focused)
+      <p class="viewer-message form-message" role="status"></p>
+    </footer>`, 'media-dialog', autoButton + favouriteButton);
+  const focusTarget = ['viewer-previous', 'viewer-next'].includes(focused)
     ? dialog.querySelector('[data-action="' + focused + '"]:not(:disabled)') : null;
-  (focusTarget || dialog.querySelector(item.kind === 'video' ? '[data-action="viewer-toggle"]' : '[data-action="viewer-next"]:not(:disabled)') || dialog.querySelector('[data-action="close"]')).focus({ preventScroll: true });
   const viewer = dialog.querySelector('#viewer');
+  if (new URLSearchParams(location.search).get('tvdebug') === '1' || localStorage.getItem('stillroom-remote-diagnostics') === '1') {
+    tvDebugPanel = document.createElement('pre');
+    tvDebugPanel.className = 'tv-debug-panel';
+    tvDebugPanel.textContent = 'REMOTE TEST ACTIVE\nPress the physical remote: UP, DOWN, OK.\nWaiting for input events…';
+    dialog.append(tvDebugPanel);
+  }
+
+  const tvDisplay = isTvRemoteMode() && item.kind === 'video';
+  let tvIdleTimer;
+  const hideTvPointer = () => {
+    if (!tvDisplay) return;
+    clearTimeout(tvIdleTimer);
+    dialog.classList.remove('tv-pointer-active');
+    dialog.classList.add('tv-pointer-idle');
+  };
+  const showTvPointer = () => {
+    if (!tvDisplay) return;
+    clearTimeout(tvIdleTimer);
+    dialog.classList.remove('tv-pointer-idle');
+    dialog.classList.add('tv-pointer-active');
+    tvIdleTimer = setTimeout(hideTvPointer, 2000);
+  };
+  if (tvDisplay) {
+    let remoteMoveY = 0;
+    let remoteMoveX = 0;
+    let lastRemoteStep = 0;
+    let lastRemotePoint = null;
+    dialog.classList.remove('tv-pointer-active');
+    showTvPointer();
+    viewer.addEventListener('pointermove', event => {
+      showTvPointer();
+      // Some projector remotes are air-mice: their Up/Down buttons move the pointer
+      // instead of emitting keyboard arrow events. Convert a deliberate vertical
+      // pointer stroke into reel navigation in TV mode only.
+      if (event.pointerType !== 'mouse' || !event.isPrimary) return;
+      if (!lastRemotePoint) { lastRemotePoint = { x: event.clientX, y: event.clientY }; return; }
+      const dx = event.clientX - lastRemotePoint.x;
+      const dy = event.clientY - lastRemotePoint.y;
+      lastRemotePoint = { x: event.clientX, y: event.clientY };
+      remoteMoveY += dy; remoteMoveX += dx;
+      if (Math.abs(remoteMoveY) >= 85 && Math.abs(remoteMoveY) > Math.abs(remoteMoveX) * 1.15 && Date.now() - lastRemoteStep > 650) {
+        const step = remoteMoveY < 0 ? 1 : -1;
+        remoteMoveY = 0; remoteMoveX = 0; lastRemoteStep = Date.now();
+        stepViewer(step);
+      }
+    }, { passive: true });
+    viewer.addEventListener('pointerdown', showTvPointer, { passive: true });
+    viewer.addEventListener('pointerup', showTvPointer, { passive: true });
+  }
+  if (isTvRemoteMode() && item.kind === 'video') {
+    viewer.tabIndex = 0;
+    viewer.setAttribute('aria-label', 'Video player. Press down for the next reel, up for the previous reel, and select to play or pause.');
+    viewer.focus({ preventScroll: true });
+  } else {
+    (focusTarget || dialog.querySelector('[data-action="close"]')).focus({ preventScroll: true });
+  }
   let touch;
+  let lastGestureAt = 0;
+  const isSwipePointer = event => event.isPrimary &&
+    (event.pointerType === 'touch' || event.pointerType === 'pen' ||
+      (isTvRemoteMode() && event.pointerType === 'mouse'));
   viewer.addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'touch' || !event.isPrimary) return;
-    const video = event.target.closest('video');
+    if (!isSwipePointer(event)) return;
+    const video = event.target?.closest?.('video');
     if (video && event.clientY > video.getBoundingClientRect().bottom - 56) return;
-    touch = { x: event.clientX, y: event.clientY };
+    touch = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    try { viewer.setPointerCapture(event.pointerId); } catch { /* capture is optional */ }
   });
+  viewer.addEventListener('click', event => {
+    if (item.kind !== 'video' || event.target?.closest?.('.tv-reel-nav')) return;
+    const rect = viewer.getBoundingClientRect();
+    const y = (event.clientY - rect.top) / Math.max(1, rect.height);
+    if (y < 0.18) { event.preventDefault(); event.stopPropagation(); stepViewer(-1); }
+    else if (y > 0.82) { event.preventDefault(); event.stopPropagation(); stepViewer(1); }
+  }, true);
   viewer.addEventListener('pointercancel', () => { touch = null; });
+  viewer.addEventListener('lostpointercapture', () => { touch = null; });
   viewer.addEventListener('pointerup', event => {
-    if (event.pointerType !== 'touch' || !event.isPrimary || !touch) return;
-    const step = swipeStep(event.clientX - touch.x, event.clientY - touch.y);
+    if (!isSwipePointer(event) || !touch || touch.pointerId !== event.pointerId) return;
+    const start = touch;
     touch = null;
-    if (step) stepViewer(step);
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    const step = swipeStep(dx, dy);
+    if (step) {
+      lastGestureAt = Date.now();
+      stepViewer(step);
+    }
   });
+  // Older projector browsers may expose Touch Events without Pointer Events.
+  if (!('PointerEvent' in window)) {
+    let touchStart = null;
+    viewer.addEventListener('touchstart', event => {
+      if (event.touches.length !== 1) return;
+      const point = event.touches[0];
+      touchStart = { x: point.clientX, y: point.clientY };
+    }, { passive: true });
+    viewer.addEventListener('touchcancel', () => { touchStart = null; }, { passive: true });
+    viewer.addEventListener('touchend', event => {
+      if (!touchStart || !event.changedTouches.length) return;
+      const point = event.changedTouches[0];
+      const dx = point.clientX - touchStart.x;
+      const dy = point.clientY - touchStart.y;
+      touchStart = null;
+      if (Date.now() - lastGestureAt < 450) return;
+      const step = swipeStep(dx, dy);
+      if (step) { lastGestureAt = Date.now(); stepViewer(step); }
+    }, { passive: true });
+  }
 
   try {
     const route = '/api/media/' + item.id + '/link';
@@ -618,14 +713,45 @@ async function showMedia(item, { origin, fromDiscovery = false } = {}) {
     const element = document.createElement(item.kind === 'video' ? 'video' : 'img');
     viewer.replaceChildren(element);
     if (item.kind === 'video') {
-      element.controls = true;
+      const nav = document.createElement('div');
+      nav.className = 'tv-reel-nav';
+      nav.setAttribute('aria-label', 'Reel navigation');
+      const previous = document.createElement('button');
+      previous.type = 'button'; previous.tabIndex = 0; previous.className = 'tv-reel-nav-button';
+      previous.setAttribute('aria-label', 'Previous reel'); previous.title = 'Previous reel'; previous.innerHTML = '<span aria-hidden="true">↑</span><small>PREVIOUS</small>';
+      const next = document.createElement('button');
+      next.type = 'button'; next.tabIndex = 0; next.className = 'tv-reel-nav-button';
+      next.setAttribute('aria-label', 'Next reel'); next.title = 'Next reel'; next.innerHTML = '<span aria-hidden="true">↓</span><small>NEXT</small>';
+      previous.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); stepViewer(-1); });
+      next.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); stepViewer(1); });
+      previous.addEventListener('focus', () => tvDebugReport('FOCUS PREVIOUS', { label: 'UP / PREVIOUS', focused: document.activeElement?.ariaLabel || document.activeElement?.textContent?.trim() }));
+      next.addEventListener('focus', () => tvDebugReport('FOCUS NEXT', { label: 'DOWN / NEXT', focused: document.activeElement?.ariaLabel || document.activeElement?.textContent?.trim() }));
+      nav.append(previous, next); viewer.append(nav);
+      // Small side controls are available on phones, tablets, desktops and TVs.
+      let navHideTimer;
+      const revealReelNav = () => {
+        nav.classList.remove('tv-reel-nav-hidden');
+        clearTimeout(navHideTimer);
+        navHideTimer = setTimeout(() => nav.classList.add('tv-reel-nav-hidden'), 2000);
+      };
+      ['pointermove','pointerdown','pointerup','touchstart','keydown','focusin'].forEach(type => viewer.addEventListener(type, revealReelNav, { passive: true }));
+      nav.addEventListener('pointerenter', revealReelNav);
+      nav.addEventListener('focusin', revealReelNav);
+      nav.addEventListener('click', revealReelNav);
+      revealReelNav();
+      // Focus the next action only on TV/projector remotes; do not steal focus on touch devices.
+      if (isTvRemoteMode()) requestAnimationFrame(() => { if (dialog.open && next.isConnected) next.focus({ preventScroll: true }); });
+    }
+
+    if (item.kind === 'video' && isTvRemoteMode()) { viewer.tabIndex = 0; viewer.focus({ preventScroll: true }); }
+    if (item.kind === 'video') {
+      element.controls = false;
       element.playsInline = true;
       element.loop = true;
       element.preload = 'metadata';
       element.muted = viewing.muted;
       element.addEventListener('volumechange', () => {
         if (viewing && element.isConnected) viewing.muted = element.muted;
-        syncViewerControls(element);
       });
       const play = document.createElement('button');
       play.className = 'viewer-play';
@@ -633,13 +759,15 @@ async function showMedia(item, { origin, fromDiscovery = false } = {}) {
       play.setAttribute('aria-label', 'Play video');
       play.innerHTML = icon('play');
       viewer.append(play);
+      if (isTvRemoteMode()) viewer.focus({ preventScroll: true });
       play.addEventListener('click', () => {
         element.play().catch(() => {
           if (element.isConnected) element.focus();
         });
       });
-      element.addEventListener('play', () => { play.hidden = true; syncViewerControls(element); });
-      element.addEventListener('pause', () => { play.hidden = false; syncViewerControls(element); });
+      element.addEventListener('click', () => { if (element.paused) element.play().catch(() => {}); else element.pause(); });
+      element.addEventListener('play', () => { play.hidden = true; });
+      element.addEventListener('pause', () => { play.hidden = false; });
       let refreshed = false;
       element.addEventListener('error', async () => {
         if (!element.isConnected || !dialog.open) return;
@@ -657,7 +785,6 @@ async function showMedia(item, { origin, fromDiscovery = false } = {}) {
         }
         setMessage(viewer, 'This video could not play. Try reopening it or use a browser-compatible MP4 or WebM.');
       });
-      syncViewerControls(element);
       playerCleanup = () => {
         element.pause();
         element.removeAttribute('src');
@@ -1010,17 +1137,6 @@ document.addEventListener('click', async event => {
   if (action === 'upload' && !state.owner?.mediaPaused) return showUpload();
   if (action === 'pause') return activeUpload?.abort();
   if (action === 'close') return closeDialog();
-  if (action === 'viewer-toggle') return toggleViewerPlayback();
-  if (action === 'viewer-mute') {
-    const video = dialog.querySelector('#viewer video');
-    if (video) { video.muted = !video.muted; syncViewerControls(video); }
-    return;
-  }
-  if (action === 'viewer-fullscreen') {
-    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-    else dialog.requestFullscreen?.().catch(() => flash('Full screen is unavailable on this device.'));
-    return;
-  }
   if (action === 'viewer-previous') return stepViewer(-1);
   if (action === 'viewer-next') return stepViewer(1);
   if (action === 'viewer-auto') {
