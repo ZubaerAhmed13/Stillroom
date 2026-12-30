@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { atomic, GUEST_LIMIT, INVITE_DURATION, SESSION_DURATION } from './catalog.mjs';
+import { atomic, GUEST_LIMIT, INVITE_DURATION, KEEP_DURATION, SESSION_DURATION } from './catalog.mjs';
 import { HttpError } from './http.mjs';
 
 const derive = promisify(scrypt);
@@ -70,14 +70,15 @@ export async function openAccess(db, { ownerEmail, ownerPassword, secureCookies,
     return user;
   }
 
-  function issueSession(request, response, user) {
+  function issueSession(request, response, user, keep = false) {
+    const duration = keep ? KEEP_DURATION : SESSION_DURATION;
     const old = sessionToken(request);
     if (old) db.prepare('DELETE FROM sessions WHERE token = ?').run(digest(old));
     db.prepare('DELETE FROM sessions WHERE expires <= ?').run(now());
     const raw = randomToken();
-    db.prepare('INSERT INTO sessions (token, email, expires) VALUES (?, ?, ?)')
-      .run(digest(raw), user.email, now() + SESSION_DURATION);
-    response.setHeader('set-cookie', cookie(raw, SESSION_DURATION / 1000));
+    db.prepare('INSERT INTO sessions (token, email, expires, keep) VALUES (?, ?, ?, ?)')
+      .run(digest(raw), user.email, now() + duration, Number(keep));
+    response.setHeader('set-cookie', cookie(raw, duration / 1000));
     return { email: user.email, role: user.role };
   }
 
@@ -96,7 +97,19 @@ export async function openAccess(db, { ownerEmail, ownerPassword, secureCookies,
   }
 
   return {
-    identity, requireUser,
+    identity, requireUser, throttle,
+    // A remembered device stays signed in while it is used at least once every 30 days.
+    refresh(request, response) {
+      const raw = sessionToken(request);
+      const changed = db.prepare('UPDATE sessions SET expires = ? WHERE token = ? AND keep = 1 AND expires < ?')
+        .run(now() + KEEP_DURATION, digest(raw), now() + KEEP_DURATION - 24 * 60 * 60 * 1000).changes;
+      if (changed) response.setHeader('set-cookie', cookie(raw, KEEP_DURATION / 1000));
+    },
+    pairedSession(request, response, email) {
+      const user = userByEmail.get(email);
+      if (!user) throw new HttpError(401, 'This account no longer has access.');
+      return issueSession(request, response, user, true);
+    },
     async login(request, response, body) {
       throttle(request);
       const user = userByEmail.get(validateEmail(body.email));
@@ -105,7 +118,7 @@ export async function openAccess(db, { ownerEmail, ownerPassword, secureCookies,
       if (!valid || !current || current.password !== user.password) {
         throw new HttpError(401, 'Email or password is incorrect, or access is inactive.');
       }
-      return issueSession(request, response, current);
+      return issueSession(request, response, current, body.remember === true);
     },
     async redeem(request, response, body) {
       throttle(request);

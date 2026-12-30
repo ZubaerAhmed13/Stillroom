@@ -1,21 +1,19 @@
 import { HttpError } from '../http.mjs';
+import { contentSecurityPolicy } from '../media-format.mjs';
+import { serveLibrary } from './library.mjs';
 import { serveStorage } from './storage.mjs';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const cookieName = '__Host-stillroom';
-const pages = new Map([
-  ['/', 'index.html'], ['/invite', 'index.html'], ['/setup', 'index.html'],
-  ['/app.js', 'app.js'], ['/gallery.mjs', 'gallery.mjs'],
-  ['/style.css', 'style.css'], ['/icon.svg', 'icon.svg']
-]);
+const shells = new Set(['/', '/invite', '/setup']);
 const headers = {
   'cache-control': 'private, no-store',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cross-origin-resource-policy': 'same-origin',
   'x-robots-tag': 'noindex, nofollow',
-  'content-security-policy': "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'content-security-policy': contentSecurityPolicy,
   'x-frame-options': 'DENY'
 };
 
@@ -83,8 +81,9 @@ export function createHostedWorker(transport = fetch) {
         const { method } = request;
         const mediaEnabled = env.STILLROOM_MEDIA_ENABLED === 'true' && !!env.MEDIA;
         if (url.origin !== env.STILLROOM_ORIGIN) throw new RequestError(404, 'Page not found.');
-        if (['GET', 'HEAD'].includes(method) && pages.has(pathname)) {
-          const asset = await env.ASSETS.fetch(new Request(new URL('/' + pages.get(pathname), url), { method }));
+        if (['GET', 'HEAD'].includes(method) && pathname !== '/healthz' && !pathname.startsWith('/api/')) {
+          const asset = await env.ASSETS.fetch(new Request(new URL(shells.has(pathname) ? '/index.html' : pathname, url), { method }));
+          if (asset.status !== 200) throw new RequestError(404, 'Page not found.');
           const result = new Response(asset.body, asset);
           for (const [key, value] of Object.entries(headers)) result.headers.set(key, value);
           return result;
@@ -123,7 +122,17 @@ export function createHostedWorker(transport = fetch) {
           const data = await readData(request);
           const { user, token } = await call(auth[1], { ...data, ip: request.headers.get('cf-connecting-ip') || 'unknown' });
           if (!user || !tokenPattern.test(token || '')) throw new RequestError(503, 'Stillroom sign-in is temporarily unavailable.');
-          return json({ user }, 200, { 'set-cookie': cookie(token, 604800) });
+          return json({ user }, 200, { 'set-cookie': cookie(token, data.remember === true && auth[1] === 'login' ? 2592000 : 604800) });
+        }
+
+        if (pathname === '/api/pair' && method === 'POST') {
+          return json(await call('library_pair_start', { ip: request.headers.get('cf-connecting-ip') || 'unknown' }), 201);
+        }
+        if (pathname === '/api/pair/claim' && method === 'POST') {
+          const { user, token, pending } = await call('library_pair_claim', { device: (await readData(request)).device });
+          if (pending) return json({ pending });
+          if (!user || !tokenPattern.test(token || '')) throw new RequestError(503, 'Stillroom sign-in is temporarily unavailable.');
+          return json({ user }, 200, { 'set-cookie': cookie(token, 2592000) });
         }
 
         if (!session) throw new RequestError(401, 'Sign in to continue.');
@@ -141,6 +150,10 @@ export function createHostedWorker(transport = fetch) {
           if (resource === 'collections' && method === 'PATCH') return json(await call('rename_collection', { ...(await readData(request)), id }));
           if (resource === 'media' && method === 'PATCH') return json(await call('edit_media', { ...(await readData(request)), id }));
         }
+        const library = await serveLibrary(request, url, mediaEnabled ? env.MEDIA : null, call, {
+          readData, json, headers, keepCookie: () => ({ 'set-cookie': cookie(session, 2592000) })
+        });
+        if (library) return library;
         if (/^\/api\/(uploads(?:\/|$)|media\/)/.test(pathname)) {
           if (mediaEnabled) return await serveStorage(request, url, env.MEDIA, call, { readData, json, headers });
           await call(method === 'GET' || method === 'HEAD' ? 'require_member' : 'require_owner');

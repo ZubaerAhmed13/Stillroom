@@ -4,6 +4,7 @@ import { join } from 'node:path';
 export const GUEST_LIMIT = 10;
 export const INVITE_DURATION = 7 * 24 * 60 * 60 * 1000;
 export const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
+export const KEEP_DURATION = 30 * 24 * 60 * 60 * 1000;
 
 export function openCatalog(directory) {
   const db = new DatabaseSync(join(directory, 'catalog.sqlite'));
@@ -54,6 +55,38 @@ export function openCatalog(directory) {
         ALTER TABLE media ADD COLUMN description TEXT NOT NULL DEFAULT '';
         ALTER TABLE media ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0 CHECK(favourite IN (0, 1));
         PRAGMA user_version = 1;
+      `);
+    });
+    atomic(db, () => {
+      if (db.prepare('PRAGMA user_version').get().user_version >= 2) return;
+      db.exec(`
+        ALTER TABLE media ADD COLUMN duration REAL;
+        ALTER TABLE media ADD COLUMN width INTEGER;
+        ALTER TABLE media ADD COLUMN height INTEGER;
+        ALTER TABLE media ADD COLUMN poster_at INTEGER;
+        ALTER TABLE media ADD COLUMN board_at INTEGER;
+        ALTER TABLE sessions ADD COLUMN keep INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE member_media (
+          email TEXT NOT NULL REFERENCES users(email) ON DELETE CASCADE,
+          media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+          position REAL NOT NULL DEFAULT 0,
+          done INTEGER NOT NULL DEFAULT 0,
+          watched INTEGER,
+          later INTEGER,
+          PRIMARY KEY (email, media_id)
+        );
+        CREATE TABLE playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, created INTEGER NOT NULL);
+        CREATE TABLE playlist_items (
+          playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+          media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL,
+          PRIMARY KEY (playlist_id, media_id)
+        );
+        CREATE TABLE pairings (
+          code TEXT PRIMARY KEY, device TEXT NOT NULL UNIQUE,
+          email TEXT REFERENCES users(email) ON DELETE CASCADE, expires INTEGER NOT NULL
+        );
+        PRAGMA user_version = 2;
       `);
     });
   } catch (error) {

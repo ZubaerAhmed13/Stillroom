@@ -20,6 +20,16 @@ function randomToken() {
     .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
+// Codes are typed with a phone, so letters and digits that look alike are left out.
+function pairCode() {
+  const alphabet = 'BCDFGHJKLMNPQRSTVWXZ23456789';
+  let code = '';
+  for (const byte of crypto.getRandomValues(new Uint8Array(64))) {
+    if (byte < 252 && code.length < 8) code += alphabet[byte % 28];
+  }
+  return code;
+}
+
 async function trustedBridge(key: string) {
   if (!/^[a-f0-9]{64}$/.test(expectedBridgeDigest)) return false;
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
@@ -68,12 +78,12 @@ Deno.serve(async request => {
       throw new BridgeError(400, 'Invalid request.');
     }
 
-    async function dispatch(command: string, input = data) {
-      const rpc = command.startsWith('storage_') ? 'stillroom_storage' : 'stillroom_dispatch';
+    async function dispatch(command: string, input = data, asSession = session) {
+      const rpc = command.startsWith('storage_') ? 'stillroom_storage' : command.startsWith('library_') ? 'stillroom_library' : 'stillroom_dispatch';
       const response = await fetch(url + '/rest/v1/rpc/' + rpc, {
         method: 'POST',
         headers: { apikey: serviceKey, authorization: 'Bearer ' + serviceKey, 'content-type': 'application/json' },
-        body: JSON.stringify({ p_bridge: bridge, p_session: session, p_action: command, p_data: input }),
+        body: JSON.stringify({ p_bridge: bridge, p_session: asSession, p_action: command, p_data: input }),
         signal: AbortSignal.timeout(5500)
       });
       const result = await response.json();
@@ -134,6 +144,7 @@ Deno.serve(async request => {
       try {
         const command = action === 'redeem' && !newAccount ? 'activate' : 'login';
         const result = await dispatch(command, { id: user.id, email, token, claim, mode: action });
+        if (action === 'login' && data.remember === true) await dispatch('library_keep', {}, token);
         return json({ ...result, token });
       } finally {
         // Stillroom issues its own revocable session. Close the temporary Auth session.
@@ -141,11 +152,26 @@ Deno.serve(async request => {
       }
     }
 
+    if (action === 'library_pair_start') {
+      const code = pairCode();
+      const device = randomToken();
+      const started = await dispatch(action, { code, device, ip: typeof data.ip === 'string' ? data.ip.slice(0, 80) : 'unknown' });
+      return json({ ...started, code, device });
+    }
+    if (action === 'library_pair_claim') {
+      const token = randomToken();
+      const claimed = await dispatch(action, { device: String(data.device || ''), token }, null);
+      return json(claimed.user ? { ...claimed, token } : claimed);
+    }
+
     const commands = new Set(['session', 'logout', 'require_member', 'require_owner', 'media', 'owner', 'invite',
       'revoke', 'create_collection', 'rename_collection', 'edit_media', 'storage_status', 'storage_lookup',
       'storage_read', 'storage_reserve', 'storage_part', 'storage_reject_part', 'storage_save_multipart',
       'storage_save_part', 'storage_finish', 'storage_complete_budget', 'storage_release', 'storage_publish',
-      'storage_trash', 'storage_restore', 'storage_remove', 'storage_removed']);
+      'storage_trash', 'storage_restore', 'storage_remove', 'storage_removed',
+      'library_home', 'library_progress', 'library_forget', 'library_later', 'library_pair_approve', 'library_preview_read',
+      'library_preview_begin', 'library_preview_saved', 'library_bulk', 'library_delete_collection', 'library_delete_playlist',
+      'library_save_playlist']);
     if (!commands.has(action)) return json({ error: 'Page not found.' }, 404);
     const result = await dispatch(action, action === 'invite' ? { email: data.email, token: randomToken() } : data);
     return json(result);

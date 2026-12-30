@@ -7,7 +7,7 @@ export const formats = {
   'image/png': ['png'],
   'image/webp': ['webp'],
   'image/gif': ['gif'],
-  'video/mp4': ['mp4', 'm4v'],
+  'video/mp4': ['mp4', 'm4v', 'mov'],
   'video/webm': ['webm']
 };
 
@@ -30,7 +30,7 @@ export function uploadDetails(body) {
   if (!name || name.length > 255 || /[/\\]/.test(name)) throw new HttpError(400, 'Enter a valid file name.');
   const ext = name.split('.').pop().toLowerCase();
   if (!Object.hasOwn(formats, body.mime) || !formats[body.mime].includes(ext)) {
-    throw new HttpError(415, 'Choose a JPG, PNG, WebP, GIF, MP4 or WebM file.');
+    throw new HttpError(415, 'Choose a JPG, PNG, WebP, GIF, MP4, MOV or WebM file.');
   }
   if (!Number.isSafeInteger(body.size) || body.size <= 0 || body.size > MAX_FILE) {
     throw new HttpError(400, 'Choose a file between 1 byte and 4 GiB.');
@@ -56,3 +56,24 @@ export function parseRange(header, size) {
   if (first >= size || (last !== undefined && last < first)) return null;
   return { start: first, end: Math.min(size - 1, last ?? size - 1) };
 }
+
+export const PREVIEW_LIMIT = 600 * 1024;
+export const previewKinds = ['poster', 'board'];
+
+// Facts about the original that the browser measured while drawing its preview.
+export function previewDetails(params) {
+  const kind = params.get('kind');
+  if (!previewKinds.includes(kind)) throw new HttpError(400, 'Choose a valid preview type.');
+  const number = (name, max) => {
+    const raw = params.get(name);
+    if (raw === null) return null;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0 || value > max) throw new HttpError(400, 'Invalid preview details.');
+    return value;
+  };
+  const whole = name => { const value = number(name, 20000); return value === null ? null : Math.round(value); };
+  return { kind, duration: number('duration', 1e6), width: whole('width'), height: whole('height') };
+}
+
+// blob: lets the browser draw previews from a file before it is uploaded.
+export const contentSecurityPolicy = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";

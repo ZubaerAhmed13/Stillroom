@@ -4,11 +4,11 @@ import { hasMediaSignature, parseRange, uploadDetails } from '../media-format.mj
 const partSize = 8 * 1024 * 1024;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-async function uploadPartBytes(request) {
+export async function uploadPartBytes(request, limit = partSize) {
   if (request.headers.get('content-type') !== 'application/octet-stream') {
     throw new HttpError(415, 'Expected an upload part.');
   }
-  if (Number(request.headers.get('content-length')) > partSize) throw new HttpError(413, 'This upload part is too large.');
+  if (Number(request.headers.get('content-length')) > limit) throw new HttpError(413, 'This upload part is too large.');
   const reader = request.body?.getReader();
   if (!reader) throw new HttpError(400, 'The upload part is empty.');
   const parts = [];
@@ -18,7 +18,7 @@ async function uploadPartBytes(request) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > partSize) {
+      if (size > limit) {
         await reader.cancel();
         throw new HttpError(413, 'This upload part is too large.');
       }
@@ -152,6 +152,7 @@ export async function serveStorage(request, url, bucket, call, { readData, json,
     if (method === 'POST' && operation === 'restore') return json(await call('storage_restore', { id }));
     if (method === 'DELETE' && operation === 'purge') {
       await removeUpload(bucket, key, id, call, 'trashed');
+      await bucket.delete(['previews/' + id + '/poster', 'previews/' + id + '/board']);
       return json({});
     }
   }

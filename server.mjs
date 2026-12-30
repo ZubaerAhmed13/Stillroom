@@ -1,23 +1,24 @@
 import { createServer } from 'node:http';
+import { readdirSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openAccess } from './access.mjs';
 import { openCatalog } from './catalog.mjs';
-import { HttpError, json, readJson } from './http.mjs';
+import { HttpError, json, readBody, readJson } from './http.mjs';
+import { openLibrary } from './library.mjs';
 import { openLocalMedia } from './local-media.mjs';
+import { contentSecurityPolicy, PREVIEW_LIMIT, previewDetails } from './media-format.mjs';
 import { MEDIA_ID, MAX_FILE, openMedia } from './media.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const pages = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/invite', ['index.html', 'text/html; charset=utf-8']],
-  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-  ['/gallery.mjs', ['gallery.mjs', 'text/javascript; charset=utf-8']],
-  ['/icon.svg', ['icon.svg', 'image/svg+xml']]
-]);
+const types = {
+  html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
+  svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json'
+};
+const pages = new Map([['/', 'index.html'], ['/invite', 'index.html'], ['/setup', 'index.html'],
+  ...readdirSync(join(root, 'public')).filter(name => types[name.split('.').pop()]).map(name => ['/' + name, name])]);
 const writeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 function guardOrigin(request) {
@@ -38,10 +39,11 @@ export async function createApp({
 } = {}) {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const db = openCatalog(dataDir);
-  let access, media;
+  let access, media, library;
   try {
     access = await openAccess(db, { ownerEmail, ownerPassword, secureCookies, now, onBootstrap });
     media = openMedia(db, await openLocalMedia(dataDir), { chunkSize, now, storageLimit });
+    library = await openLibrary(db, media, { dataDir, now });
   } catch (error) {
     db.close();
     throw error;
@@ -55,7 +57,8 @@ export async function createApp({
     const action = method + ' ' + pathname;
 
     if (method === 'GET' && pages.has(pathname)) {
-      const [name, type] = pages.get(pathname);
+      const name = pages.get(pathname);
+      const type = types[name.split('.').pop()];
       const bytes = await readFile(join(root, 'public', name));
       response.writeHead(200, { 'content-type': type, 'content-length': bytes.length });
       return response.end(bytes);
@@ -76,6 +79,35 @@ export async function createApp({
       case 'GET /api/media': {
         const user = access.requireUser(request);
         return json(response, 200, media.list(user.role === 'owner'));
+      }
+      case 'GET /api/library': {
+        const user = access.requireUser(request);
+        access.refresh(request, response);
+        return json(response, 200, library.home(user));
+      }
+      case 'POST /api/progress':
+        return json(response, 200, library.progress(access.requireUser(request), await readJson(request)));
+      case 'POST /api/history/clear':
+        return json(response, 200, library.forget(access.requireUser(request), await readJson(request)));
+      case 'POST /api/later':
+        return json(response, 200, library.later(access.requireUser(request), await readJson(request)));
+      case 'POST /api/bulk':
+        access.requireUser(request, true);
+        return json(response, 200, await library.bulk(await readJson(request)));
+      case 'POST /api/playlists':
+        access.requireUser(request, true);
+        return json(response, 201, library.savePlaylist(await readJson(request)));
+      case 'POST /api/pair':
+        access.throttle(request);
+        return json(response, 201, library.pairStart());
+      case 'POST /api/pair/approve': {
+        const user = access.requireUser(request);
+        access.throttle(request);
+        return json(response, 200, library.pairApprove(user, await readJson(request)));
+      }
+      case 'POST /api/pair/claim': {
+        const email = library.pairClaim(await readJson(request));
+        return json(response, 200, email ? { user: access.pairedSession(request, response, email) } : { pending: true });
       }
       case 'POST /api/collections':
         access.requireUser(request, true);
@@ -105,6 +137,14 @@ export async function createApp({
       access.requireUser(request, true);
       return json(response, 200, media.saveCollection(await readJson(request), id));
     }
+    if (collection === 'collections' && !subresource && method === 'DELETE') {
+      access.requireUser(request, true);
+      return json(response, 200, library.removeCollection(id));
+    }
+    if (collection === 'playlists' && !subresource && ['PATCH', 'DELETE'].includes(method)) {
+      access.requireUser(request, true);
+      return json(response, 200, method === 'DELETE' ? library.removePlaylist(id) : library.savePlaylist(await readJson(request), id));
+    }
     if (collection === 'uploads') {
       access.requireUser(request, true);
       if (!subresource && method === 'PUT') return json(response, 200, await media.chunk(request, id, searchParams.get('offset')));
@@ -116,6 +156,15 @@ export async function createApp({
     }
     if (collection === 'media') {
       const user = access.requireUser(request, writeMethods.has(method));
+      if (subresource === 'preview' && method === 'PUT') {
+        const details = previewDetails(searchParams);
+        return json(response, 200, await library.savePreview(id, details, await readBody(request, PREVIEW_LIMIT)));
+      }
+      if (subresource === 'preview' && method === 'GET') {
+        const bytes = await library.preview(id, previewDetails(searchParams).kind);
+        response.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': bytes.length, 'cache-control': 'private, max-age=2592000, immutable' });
+        return response.end(bytes);
+      }
       if (subresource === 'link' && method === 'GET') return json(response, 200, media.link(id, user));
       if (subresource === 'content' && ['GET', 'HEAD'].includes(method)) return media.content(request, response, id, user, searchParams);
       if (!subresource && method === 'PATCH') return json(response, 200, media.edit(id, await readJson(request)));
@@ -129,6 +178,7 @@ export async function createApp({
       }
       if (subresource === 'purge' && method === 'DELETE') {
         await media.discard(id, 'trashed');
+        await library.discardPreviews(id);
         return json(response, 200, {});
       }
     }
@@ -140,7 +190,7 @@ export async function createApp({
     response.setHeader('x-content-type-options', 'nosniff');
     response.setHeader('referrer-policy', 'no-referrer');
     response.setHeader('cross-origin-resource-policy', 'same-origin');
-    response.setHeader('content-security-policy', "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    response.setHeader('content-security-policy', contentSecurityPolicy);
     try {
       await dispatch(request, response);
     } catch (error) {

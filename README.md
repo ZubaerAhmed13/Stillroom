@@ -13,16 +13,15 @@ The app uses built-in Node.js modules, SQLite, and local files. It starts with a
 
 ## Use the library
 
-- **Discover** opens a shuffled selection. Choose **Videos** or **Photos** to shuffle each type separately. A collection viewer follows the order shown in that collection.
-- In the viewer, swipe up for the next item or down for the previous item. On a TV browser, use Down or Up on the remote. Each video plays on repeat until you pause it or move to another item. Photos have a separate queue with an **Auto-next** option that advances every five seconds.
-- On a TV or projector, the Watch screen places portrait videos on a cinematic dark stage and shows the title, collection, and large Play/Pause, Sound, Full Screen, Previous, and Next controls in a side panel. The remote's **OK** button controls playback when the player is focused; **Back/Return** leaves the viewer. On phones, the controls move below the video and vertical swipe navigation still works. Fullscreen and autoplay with sound depend on the browser's capabilities.
-- In **Library**, browse the date grid or search by title, description, or filename. The viewer also supports Previous and Next buttons and the left and right arrow keys.
-- The owner can create and rename **Collections**. To change a title or description, or to move an item to a collection, open the item and choose **Details → Edit details**. Each item can be in one collection. Guests can browse shared collections and read descriptions.
-- The owner can tap the heart in the viewer to add or remove a media item from **Library → Favourites**. This list is private to the owner.
-- The owner can choose **Upload** in Library or **Manage → Uploads**. The queue shows progress per file. Choose the same file again to resume an interrupted upload after a reload or restart. **Manage** also opens storage, guest invitations, and Trash.
-- In **Invitations**, create and copy a single-use link for the guest. Send it privately to the intended person. A link expires in seven days. Pending links and active guests share the ten slots. Revoking access invalidates the guest's local session.
-- In **Trash**, restore an item or delete its original file. Items in Trash still use storage until you permanently delete them.
-- Supported formats are JPG, PNG, WebP, GIF, MP4 and WebM, with a 4 GiB limit per file. Video playback depends on the browser's codec support. MOV and HEIC files need conversion before upload.
+- **Home** shows unfinished videos first, then reels, new videos, Watch later, each collection and photos. **Reels** plays upright videos one after another. Wide videos open in the player.
+- **On a TV or projector**, everything works with the arrows, OK and Back. Left and Right always skip in a video, and holding the button skips faster. Some remotes move a pointer instead, which also works. If a TV shows the phone layout, open **Account → Layout → TV** or add `?tv=1` to the address. **Account** also shows which button the remote last sent.
+- **Sign in a TV** with the code or QR code on its screen. Approve it on a signed-in phone under **Account → Sign in a TV**. Codes work once and end after ten minutes. Remembered devices stay signed in while they are used at least every 30 days.
+- **On a phone**, double tap the sides of a video to skip, hold for double speed, and pull down to keep the video playing in the corner. Add Stillroom to the Home Screen to open it like an app.
+- **On a computer**, use J, K and L to skip and pause, F for full screen, M for sound, N and P for next and previous, and 0 to 9 to jump.
+- **Library** filters by type, sorts, and shows Watch later and History for each person. The owner can select several items at once, group them in collections, build playlists in any order, and mark favourites.
+- **Previews** are made in the owner's browser during upload. For older items they are made the next time the owner opens Stillroom on a phone or computer. They are private and stored next to the originals.
+- **Manage** opens storage, uploads, guests and Trash. Guest links work once and end after seven days. Pending links and active guests share ten places. Removing access signs the guest out.
+- Formats are JPG, PNG, WebP, GIF, MP4, MOV and WebM, up to 4 GiB each. HEIC photos are converted to JPG when the browser can open them, as Safari can. Whether a video plays depends on its codec and the device. H.264 in MP4 works almost everywhere.
 
 ## Free-tier protection
 
@@ -39,7 +38,7 @@ npm run backup -- export /path/to/new-backup-folder
 npm run backup -- restore /path/to/existing-backup-folder
 ```
 
-The backup includes the originals currently in the library, their titles and descriptions, collection assignments, and the owner's favourites. Start the app after restoring to browse the recovered collection. Older media backups still restore. Owner credentials and guest invitations are managed separately from this media backup.
+The backup includes the originals currently in the library, their titles and descriptions, collection assignments, and the owner's favourites. Start the app after restoring to browse the recovered collection. Older media backups still restore. Playlists, watch history and previews are not part of the backup. Owner credentials and guest invitations are managed separately from this media backup.
 
 ### Back up the hosted library
 
@@ -66,7 +65,9 @@ The [Stillroom preview](https://stillroom-pilot.zubaerahmed13.workers.dev/) supp
 
 The Cloudflare Worker serves the same interface as the local app. Supabase Auth checks passwords. Postgres stores membership and checks each Stillroom session against the current invitation status. The bridge shared key belongs in a Worker secret, with its SHA-256 digest registered in the database and configured in the Supabase Edge Function. The Supabase service role key stays in the Edge Function. Use a dedicated Supabase project because the enrollment trigger enforces invitation-only creation on its Auth user table.
 
-Run `node hosted/bundle.mjs` to prepare the Worker modules and `npm test` for local tests. The rollback-only check in `supabase/tests/hosted_access.sql` requires an empty Stillroom project. It covers deferred enrollment, invitation reuse and expiry rules, the guest cap, and revocation.
+Run `npm install` once, then `npm run bundle` to prepare the Worker modules. Browser code is combined and rewritten for older TV browsers. Publish in this order: the database migration, the `stillroom-bridge` Edge Function (replace `__STILLROOM_BRIDGE_SHA256__` or set the `STILLROOM_BRIDGE_SHA256` secret), then the Worker. The migration only adds to the schema, so the previous Worker keeps working with it.
+
+Run `npm test` for local tests. The rollback-only check in `supabase/tests/hosted_access.sql` requires an empty Stillroom project. It covers deferred enrollment, invitation reuse and expiry rules, the guest cap, and revocation.
 
 ### Recover hosted owner access
 

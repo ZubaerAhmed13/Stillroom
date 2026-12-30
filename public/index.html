@@ -2,21 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e1213">
   <meta name="description" content="An invitation-only photo and video library.">
-  <title>Stillroom — Private media library</title>
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Stillroom">
+  <title>Stillroom</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=universal-reel-overlay-20261112i">
-  <script type="module" src="/app.js?v=universal-reel-overlay-20261112i"></script>
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="manifest" href="/app.webmanifest" crossorigin="use-credentials">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <div id="app">
-    <main id="main" class="loading"><p>Opening Stillroom…</p></main>
-  </div>
-  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
-  <dialog id="editor" aria-labelledby="editor-title"></dialog>
+  <div id="app"><main id="main" class="opening"><p>Opening Stillroom…</p></main></div>
+  <section id="reels" class="layer" aria-label="Reels" hidden></section>
+  <section id="photo" class="layer" aria-label="Photo viewer" hidden></section>
+  <section id="player" aria-label="Video player" hidden></section>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
   <div id="notice" class="toast" role="status" aria-live="polite" hidden></div>
   <noscript>Enable JavaScript to use Stillroom.</noscript>
 </body>

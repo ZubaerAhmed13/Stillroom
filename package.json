@@ -1,13 +1,19 @@
 {
   "name": "stillroom-media-library",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "node --env-file-if-exists=.env server.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test",
-    "backup": "node --env-file-if-exists=.env backup.mjs"
+    "backup": "node --env-file-if-exists=.env backup.mjs",
+    "bundle": "node hosted/bundle.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

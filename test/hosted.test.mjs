@@ -177,3 +177,46 @@ test('finishing after a lost response publishes an existing complete object with
   assert.equal(response.status, 200);
   assert.deepEqual(steps, ['storage_finish', 'head', 'storage_publish']);
 });
+
+test('hosted TV pairing never returns the session and rejects foreign pages', async () => {
+  const steps = [];
+  const call = harness(({ action, data, session }) => {
+    steps.push(action);
+    assert.equal(session, null);
+    if (action === 'library_pair_start') return Response.json({ code: 'ABCD2345', device: 'D'.repeat(43), expires: 1 }, { status: 200 });
+    return Response.json(data.device === 'D'.repeat(43) ? { user: owner, token } : { pending: true });
+  });
+  assert.equal((await call('/api/pair', post({}))).status, 201);
+  assert.equal((await call('/api/pair/claim', post({ device: 'D'.repeat(43) }, { origin: 'https://foreign.example.test' }))).status, 403);
+  const claimed = await call('/api/pair/claim', post({ device: 'D'.repeat(43) }));
+  assert.deepEqual(await claimed.json(), { user: owner });
+  assert.match(claimed.headers.get('set-cookie'), /Max-Age=2592000; Secure; HttpOnly; SameSite=Strict/);
+  assert.deepEqual(await (await call('/api/pair/claim', post({ device: 'other' }))).json(), { pending: true });
+  assert.deepEqual(steps, ['library_pair_start', 'library_pair_claim', 'library_pair_claim']);
+});
+
+test('hosted previews are checked and counted before they reach storage', async () => {
+  const steps = [];
+  let allowed = true;
+  const call = harness(({ action, data }) => {
+    steps.push(action);
+    if (!allowed) return Response.json({ error: 'Only the owner can do this.' }, { status: 403 });
+    if (action === 'library_preview_saved') assert.deepEqual(data, { id: mediaId, kind: 'poster', width: 9, height: 16 });
+    return Response.json({});
+  }, enabled({ async put(key) { steps.push(key); } }));
+  const send = body => call('/api/media/' + mediaId + '/preview?kind=poster&width=9&height=16', { method: 'PUT', headers: { origin, ...authenticated, 'content-type': 'application/octet-stream' }, body });
+  assert.equal((await send(Buffer.from('not an image'))).status, 415);
+  assert.equal((await send(Buffer.from([255, 216, 255, 224, 1]))).status, 200);
+  assert.deepEqual(steps, ['require_owner', 'require_owner', 'library_preview_begin', 'previews/' + mediaId + '/poster', 'library_preview_saved']);
+  allowed = false;
+  assert.equal((await send(Buffer.from([255, 216, 255, 224, 1]))).status, 403);
+});
+
+test('only listed fields are passed on from library requests', async () => {
+  const call = harness(({ action, data }) => {
+    assert.equal(action, 'library_bulk');
+    assert.deepEqual(data, { ids: [mediaId], favourite: true });
+    return Response.json({ changed: 1 });
+  });
+  assert.equal((await call('/api/bulk', post({ ids: [mediaId], favourite: true, title: 'x', role: 'owner' }, authenticated))).status, 200);
+});

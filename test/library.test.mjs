@@ -415,3 +415,111 @@ test('the local shell and its scripts are available without cloud credentials', 
   assert.match(galleryModule.headers.get('content-type'), /javascript/);
   assert.equal((await browser('/.data/catalog.sqlite')).status, 404);
 });
+
+const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(40, 1)]);
+async function ready(owner, changes) {
+  const upload = await openUpload(owner, changes);
+  for (let offset = 0; offset < png.length; offset += 32) {
+    assert.equal((await owner('/api/uploads/' + upload.id + '?offset=' + offset, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: png.subarray(offset, offset + 32) })).status, 200);
+  }
+  assert.equal((await post(owner, '/api/uploads/' + upload.id + '/finish')).status, 200);
+  return upload.id;
+}
+const library = async client => (await client('/api/library')).json();
+
+test('watch positions and Watch later belong to each person', async () => {
+  const app = await start(await workspace());
+  const owner = await ownerClient(app);
+  const id = await ready(owner);
+  const guest = app.client();
+  assert.equal((await redeem(guest, await invite(owner, 'guest@example.test'))).status, 200);
+  assert.equal((await post(guest, '/api/progress', { id, position: 42.5, done: false })).status, 200);
+  assert.equal((await post(guest, '/api/later', { id, on: true })).status, 200);
+  const [mine, theirs] = [(await library(owner)).items[0], (await library(guest)).items[0]];
+  assert.deepEqual([mine.position, mine.later, mine.watched], [0, null, null]);
+  assert.equal(theirs.position, 42.5);
+  assert.ok(theirs.later && theirs.watched);
+  assert.equal('favourite' in theirs, false);
+  assert.equal((await post(guest, '/api/progress', { id, position: -1, done: false })).status, 400);
+  assert.equal((await post(guest, '/api/history/clear', {})).status, 200);
+  assert.equal((await library(guest)).items[0].position, 0);
+});
+
+test('only the owner arranges the library, and playlists keep their order', async () => {
+  const app = await start(await workspace());
+  const owner = await ownerClient(app);
+  const ids = [await ready(owner), await ready(owner, { name: 'b.png', fingerprint: 'b'.repeat(64) }), await ready(owner, { name: 'c.png', fingerprint: 'c'.repeat(64) })];
+  const created = await post(owner, '/api/playlists', { name: 'Evening', items: [ids[2], ids[0]] });
+  assert.equal(created.status, 201);
+  const list = await created.json();
+  assert.deepEqual(list.items, [ids[2], ids[0]]);
+  const moved = await owner('/api/playlists/' + list.id, { method: 'PATCH', body: { items: [ids[0], ids[1], ids[2]] } });
+  assert.deepEqual((await moved.json()).items, ids);
+  assert.equal((await post(owner, '/api/playlists', { name: 'evening' })).status, 409);
+  const collection = await (await post(owner, '/api/collections', { name: 'Trip' })).json();
+  assert.equal((await post(owner, '/api/bulk', { ids: ids.slice(0, 2), collectionId: collection.id })).status, 200);
+  assert.equal((await library(owner)).items.filter(item => item.collectionId === collection.id).length, 2);
+  assert.equal((await owner('/api/collections/' + collection.id, { method: 'DELETE' })).status, 200);
+  assert.equal((await post(owner, '/api/bulk', { ids: [ids[1]], trash: true })).status, 200);
+  const after = await library(owner);
+  assert.equal(after.items.length, 2);
+  assert.deepEqual(after.playlists[0].items, [ids[0], ids[2]]);
+  const guest = app.client();
+  await redeem(guest, await invite(owner, 'guest@example.test'));
+  for (const [path, method, body] of [['/api/playlists', 'POST', { name: 'x' }], ['/api/bulk', 'POST', { ids, trash: true }], ['/api/playlists/' + list.id, 'DELETE'], ['/api/collections/' + collection.id, 'DELETE']]) {
+    assert.equal((await guest(path, { method, body })).status, 403);
+  }
+});
+
+test('previews are private, limited in size and removed with their original', async () => {
+  const app = await start(await workspace());
+  const owner = await ownerClient(app);
+  const id = await ready(owner);
+  const put = (client, body, query = 'kind=poster&width=10&height=20&duration=3.5') => client('/api/media/' + id + '/preview?' + query, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body });
+  assert.equal((await put(owner, png)).status, 415);
+  assert.equal((await put(owner, Buffer.alloc(700 * 1024, 255))).status, 413);
+  assert.equal((await put(owner, jpeg, 'kind=other')).status, 400);
+  assert.equal((await put(owner, jpeg)).status, 200);
+  const [item] = (await library(owner)).items;
+  assert.deepEqual([item.width, item.height, item.duration, Boolean(item.poster), item.board], [10, 20, 3.5, true, null]);
+  assert.equal((await owner('/api/media/' + id + '/preview?kind=poster')).status, 200);
+  assert.equal((await app.client()('/api/media/' + id + '/preview?kind=poster')).status, 401);
+  await owner('/api/media/' + id, { method: 'DELETE' });
+  assert.equal((await owner('/api/media/' + id + '/preview?kind=poster')).status, 404);
+  assert.equal((await owner('/api/media/' + id + '/purge', { method: 'DELETE' })).status, 200);
+});
+
+test('a TV signs in with a short code that works once and expires', async () => {
+  let time = Date.now();
+  const app = await start(await workspace(), () => time);
+  const owner = await ownerClient(app);
+  const tv = app.client();
+  const started = await (await post(tv, '/api/pair')).json();
+  assert.match(started.code, /^[BCDFGHJKLMNPQRSTVWXZ2-9]{8}$/);
+  assert.deepEqual(await (await post(tv, '/api/pair/claim', { device: started.device })).json(), { pending: true });
+  assert.equal((await post(app.client(), '/api/pair/approve', { code: started.code })).status, 401);
+  assert.equal((await post(owner, '/api/pair/approve', { code: 'WRONGCOD' })).status, 404);
+  assert.equal((await post(owner, '/api/pair/approve', { code: started.code.slice(0, 4).toLowerCase() + '-' + started.code.slice(4) })).status, 200);
+  const claimed = await post(tv, '/api/pair/claim', { device: started.device });
+  assert.equal((await claimed.json()).user.email, ownerEmail);
+  assert.match(claimed.headers.get('set-cookie'), /Max-Age=2592000/);
+  assert.equal((await post(app.client(), '/api/pair/claim', { device: started.device })).status, 404);
+  const late = await (await post(app.client(), '/api/pair')).json();
+  time += 11 * 60 * 1000;
+  assert.equal((await post(owner, '/api/pair/approve', { code: late.code })).status, 404);
+});
+
+test('a remembered device stays signed in while it is used, other sessions end after a week', async () => {
+  let time = Date.now();
+  const app = await start(await workspace(), () => time);
+  const short = await ownerClient(app);
+  const kept = app.client();
+  assert.equal((await post(kept, '/api/auth/login', { email: ownerEmail, password, remember: true })).status, 200);
+  for (let week = 0; week < 6; week++) {
+    time += 8 * 24 * 60 * 60 * 1000;
+    assert.equal((await kept('/api/library')).status, 200);
+  }
+  assert.equal((await short('/api/library')).status, 401);
+  time += 31 * 24 * 60 * 60 * 1000;
+  assert.equal((await kept('/api/library')).status, 401);
+});
