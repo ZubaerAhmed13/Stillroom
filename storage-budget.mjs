@@ -3,7 +3,7 @@ import { HttpError } from './http.mjs';
 export const FREE_STORAGE_LIMIT = 9_000_000_000;
 
 export function storageUsage(db, limit = FREE_STORAGE_LIMIT) {
-  const rows = db.prepare('SELECT status, SUM(size) AS bytes FROM media GROUP BY status').all();
+  const rows = db.prepare('SELECT status, SUM(size + COALESCE(smooth_bytes, 0)) AS bytes FROM media GROUP BY status').all();
   const bytesFor = state => rows.find(row => row.status === state)?.bytes || 0;
   const ready = bytesFor('ready');
   const trash = bytesFor('trashed');

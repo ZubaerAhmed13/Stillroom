@@ -7,6 +7,11 @@ export const canResume = item => isVideo(item) && !item.done && item.position > 
 // Videos whose shape is not known yet still belong in the feed.
 export const reelItems = items => items.filter(item => isReel(item) || isUnmeasured(item));
 
+// Very large or very dense videos get a lighter copy, because phones, TVs and browsers often cannot decode them in time.
+export const isHeavy = item => isVideo(item) && Boolean(item.width) &&
+  (Math.min(item.width, item.height) > 1200 || Boolean(item.duration && item.size * 8 / item.duration > 14e6));
+export const needsSmooth = item => isHeavy(item) && !item.smooth && (item.duration || 0) <= 1800;
+
 export const filters = {
   all: () => true,
   video: item => isVideo(item) && !isReel(item),
@@ -117,6 +122,14 @@ export function shuffleMedia(media, previousId, random = Math.random) {
   }
   if (items.length > 1 && items[0].id === previousId) [items[0], items[1]] = [items[1], items[0]];
   return items;
+}
+
+// A new random order in which recently shown videos come last. `recent` lists ids from oldest to newest.
+export function freshOrder(items, recent = [], random = Math.random) {
+  const age = new Map(recent.map((id, index) => [id, index]));
+  const seen = items.filter(item => age.has(item.id)).sort((a, b) => age.get(a.id) - age.get(b.id));
+  const middle = Math.ceil(seen.length / 2);
+  return [items.filter(item => !age.has(item.id)), seen.slice(0, middle), seen.slice(middle)].flatMap(group => shuffleMedia(group, null, random));
 }
 
 // Picks the element an arrow press should move to. Boxes are { left, top, right, bottom }.

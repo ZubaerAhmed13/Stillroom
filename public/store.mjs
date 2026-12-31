@@ -1,9 +1,9 @@
-import { filters, homeRows, reelItems, buildGallery } from './gallery.mjs';
+import { filters, homeRows, isVideo, buildGallery } from './gallery.mjs';
 import { request, settings } from './ui.mjs';
 
 export const state = {
   user: null, items: [], collections: [], playlists: [], owner: null, invite: null,
-  filter: 'all', sort: 'new', query: '', selecting: null
+  direct: false, filter: 'all', sort: 'new', query: '', selecting: null
 };
 export const isOwner = () => Boolean(state.user) && state.user.role === 'owner';
 export const isTv = () => document.documentElement.dataset.layout === 'tv';
@@ -14,6 +14,7 @@ export async function loadLibrary() {
   const [home, owner] = await Promise.all([request('/api/library'), isOwner() ? request('/api/owner') : null]);
   const names = new Map(home.collections.map(({ id, name }) => [id, name]));
   state.items = home.items.map(item => ({ ...item, collectionName: names.get(item.collectionId) }));
+  state.direct = Boolean(home.direct);
   state.collections = home.collections;
   state.playlists = home.playlists;
   state.owner = owner;
@@ -32,7 +33,7 @@ export function resolveList(key) {
   if (kind === 'later') return named('Watch later', all.filter(item => item.later).sort((a, b) => b.later - a.later));
   if (kind === 'favourites') return named('Favourites', all.filter(item => item.favourite));
   if (kind === 'history') return named('History', all.filter(item => item.watched).sort((a, b) => b.watched - a.watched));
-  if (kind === 'reels') return named('Reels', reelItems(all));
+  if (kind === 'reels') return named('Reels', all.filter(isVideo));
   if (kind === 'shuffle' || kind === 'pick') {
     const ids = settings.get('queue', { ids: [], label: 'Shuffle' });
     return named(ids.label, ids.ids.map(byId).filter(Boolean));
@@ -41,6 +42,16 @@ export function resolveList(key) {
   if (kind === 'search') return named('Search results', buildGallery(all, { query: state.query }).items);
   const row = homeRows(state).find(entry => entry.key === kind);
   return row && kind !== 'continue' ? named(row.title, row.items) : named('New videos', all.filter(filters.video));
+}
+
+// The lighter copy is used unless this device is set to play originals.
+export const playsSmooth = item => Boolean(item.smooth) && settings.get('quality', 'smooth') !== 'original';
+export function directUrl(item, smooth = playsSmooth(item)) {
+  return state.direct ? '/api/media/' + item.id + '/content' + (smooth ? '?q=smooth&v=' + item.smooth : '') : null;
+}
+export async function mediaLink(item, smooth = playsSmooth(item)) {
+  const link = await request('/api/media/' + item.id + '/link');
+  return { ...link, url: link.url + (smooth ? (link.url.includes('?') ? '&' : '?') + 'q=smooth' : '') };
 }
 
 export function patchItem(id, changes) {

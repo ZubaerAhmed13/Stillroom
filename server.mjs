@@ -127,7 +127,8 @@ export async function createApp({
     }
 
     const [, api, collection, id, subresource, ...extra] = pathname.split('/');
-    if (api !== 'api' || extra.length || !id || !MEDIA_ID.test(id)) throw new HttpError(404, 'Page not found.');
+    const finishing = collection === 'media' && subresource === 'smooth' && extra.length === 1 && extra[0] === 'finish';
+    if (api !== 'api' || (extra.length && !finishing) || !id || !MEDIA_ID.test(id)) throw new HttpError(404, 'Page not found.');
     if (collection === 'invites' && !subresource && method === 'DELETE') {
       access.requireUser(request, true);
       access.revoke(id);
@@ -156,6 +157,8 @@ export async function createApp({
     }
     if (collection === 'media') {
       const user = access.requireUser(request, writeMethods.has(method));
+      if (finishing && method === 'POST') return json(response, 200, await library.finishSmooth(id, (await readJson(request)).size));
+      if (finishing) throw new HttpError(404, 'Page not found.');
       if (subresource === 'preview' && method === 'PUT') {
         const details = previewDetails(searchParams);
         return json(response, 200, await library.savePreview(id, details, await readBody(request, PREVIEW_LIMIT)));
@@ -166,7 +169,13 @@ export async function createApp({
         return response.end(bytes);
       }
       if (subresource === 'link' && method === 'GET') return json(response, 200, media.link(id, user));
-      if (subresource === 'content' && ['GET', 'HEAD'].includes(method)) return media.content(request, response, id, user, searchParams);
+      if (subresource === 'content' && ['GET', 'HEAD'].includes(method)) {
+        return media.content(request, response, id, user, searchParams, searchParams.get('q') === 'smooth' ? library.smoothCopy(id) : null);
+      }
+      if (subresource === 'smooth' && method === 'POST') return json(response, 200, await library.beginSmooth(id, (await readJson(request)).size));
+      if (subresource === 'smooth' && method === 'PUT') {
+        return json(response, 200, await library.smoothPart(id, Number(searchParams.get('part')), await readBody(request, 8 * 1024 * 1024)));
+      }
       if (!subresource && method === 'PATCH') return json(response, 200, media.edit(id, await readJson(request)));
       if (!subresource && method === 'DELETE') {
         await media.move(id, 'ready', 'trashed');

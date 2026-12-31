@@ -99,8 +99,8 @@ async function removeUpload(bucket, key, id, call, status) {
   await call('storage_removed', { id, lease });
 }
 
-async function readMedia(request, bucket, key, id, call, headers) {
-  const item = await call('storage_read', { id });
+export async function readMedia(request, bucket, key, id, call, headers, action = 'storage_read') {
+  const item = await call(action, { id });
   const supplied = request.headers.get('range') ?? undefined;
   const range = parseRange(supplied, item.size);
   const base = { ...headers, 'accept-ranges': 'bytes' };
@@ -147,12 +147,15 @@ export async function serveStorage(request, url, bucket, call, { readData, json,
       await call('storage_lookup', { id });
       return json({ url: pathname.slice(0, -4) + 'content' });
     }
-    if (['GET', 'HEAD'].includes(method) && operation === 'content') return readMedia(request, bucket, key, id, call, headers);
+    if (['GET', 'HEAD'].includes(method) && operation === 'content') {
+      if (url.searchParams.get('q') === 'smooth') return readMedia(request, bucket, 'previews/' + id + '/smooth', id, call, headers, 'smooth_read');
+      return readMedia(request, bucket, key, id, call, headers);
+    }
     if (method === 'DELETE' && !operation) return json(await call('storage_trash', { id }));
     if (method === 'POST' && operation === 'restore') return json(await call('storage_restore', { id }));
     if (method === 'DELETE' && operation === 'purge') {
       await removeUpload(bucket, key, id, call, 'trashed');
-      await bucket.delete(['previews/' + id + '/poster', 'previews/' + id + '/board']);
+      await bucket.delete(['poster', 'board', 'smooth'].map(kind => 'previews/' + id + '/' + kind));
       return json({});
     }
   }

@@ -220,3 +220,31 @@ test('only listed fields are passed on from library requests', async () => {
   });
   assert.equal((await call('/api/bulk', post({ ids: [mediaId], favourite: true, title: 'x', role: 'owner' }, authenticated))).status, 200);
 });
+
+test('a hosted smooth version is checked, uploaded in parts and verified', async () => {
+  const steps = [];
+  const id = mediaId;
+  const key = 'previews/' + id + '/smooth';
+  const call = harness(({ action, data }) => {
+    steps.push([action, data && data.size]);
+    return Response.json(action === 'smooth_finish' ? { smooth: 7 } : {});
+  }, enabled({
+    async createMultipartUpload(name, options) { assert.equal(name, key); assert.equal(options.httpMetadata.contentType, 'video/mp4'); return { uploadId: 'up/1' }; },
+    resumeMultipartUpload(name, upload) {
+      assert.deepEqual([name, upload], [key, 'up/1']);
+      return { async uploadPart(number, bytes) { return { partNumber: number, etag: 'e' + number + '-' + bytes.byteLength }; }, async complete(parts) { assert.deepEqual(parts, [{ partNumber: 1, etag: 'e1-20' }]); return { size: 20 }; }, async abort() {} };
+    },
+    async delete(name) { steps.push(['delete', name]); }
+  }));
+  const base = '/api/media/' + id + '/smooth';
+  const part = body => call(base + '?part=1&upload=up%2F1', { method: 'PUT', headers: { origin, ...authenticated, 'content-type': 'application/octet-stream' }, body });
+  const begun = await call(base, post({ size: 20 }, authenticated));
+  assert.deepEqual(await begun.json(), { upload: 'up/1', chunkSize: 8 * 1024 * 1024 });
+  assert.equal((await part(Buffer.alloc(20))).status, 415);
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypisom'), Buffer.alloc(8)]);
+  assert.deepEqual(await (await part(mp4)).json(), { etag: 'e1-20' });
+  assert.deepEqual(await (await call(base + '/finish', post({ upload: 'up/1', etags: ['e1-20'], size: 20 }, authenticated))).json(), { smooth: 7 });
+  assert.deepEqual(steps.at(-1), ['smooth_finish', 20]);
+  assert.equal((await call(base + '/finish', post({ upload: 'up/1', etags: ['e1-20'], size: 21 }, authenticated))).status, 400);
+  assert.deepEqual(steps.at(-1), ['delete', key]);
+});

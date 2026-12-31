@@ -417,10 +417,11 @@ test('the local shell and its scripts are available without cloud credentials', 
 });
 
 const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(40, 1)]);
-async function ready(owner, changes) {
-  const upload = await openUpload(owner, changes);
-  for (let offset = 0; offset < png.length; offset += 32) {
-    assert.equal((await owner('/api/uploads/' + upload.id + '?offset=' + offset, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: png.subarray(offset, offset + 32) })).status, 200);
+const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(80, 3)]);
+async function ready(owner, changes, bytes = png) {
+  const upload = await openUpload(owner, { ...changes, size: bytes.length });
+  for (let offset = 0; offset < bytes.length; offset += 32) {
+    assert.equal((await owner('/api/uploads/' + upload.id + '?offset=' + offset, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: bytes.subarray(offset, offset + 32) })).status, 200);
   }
   assert.equal((await post(owner, '/api/uploads/' + upload.id + '/finish')).status, 200);
   return upload.id;
@@ -487,6 +488,38 @@ test('previews are private, limited in size and removed with their original', as
   await owner('/api/media/' + id, { method: 'DELETE' });
   assert.equal((await owner('/api/media/' + id + '/preview?kind=poster')).status, 404);
   assert.equal((await owner('/api/media/' + id + '/purge', { method: 'DELETE' })).status, 200);
+});
+
+test('a smooth version is made by the owner, played by members and removed with its original', async () => {
+  const app = await start(await workspace());
+  const owner = await ownerClient(app);
+  const guest = app.client();
+  await redeem(guest, await invite(owner, 'guest@example.test'));
+  const id = await ready(owner, { name: 'heavy.mp4', mime: 'video/mp4' }, mp4);
+  const base = '/api/media/' + id;
+  const copy = Buffer.concat([mp4, Buffer.alloc(500, 7)]);
+  const part = (client, body, number = 1) => client(base + '/smooth?part=' + number + '&upload=x', { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body });
+  const early = (await (await owner(base + '/link')).json()).url;
+  assert.equal((await owner(early + (early.includes('?') ? '&' : '?') + 'q=smooth')).status, 404);
+  assert.equal((await guest(base + '/smooth', { method: 'POST', body: { size: copy.length } })).status, 403);
+  assert.equal((await part(guest, copy)).status, 403);
+  assert.equal((await owner(base + '/smooth', { method: 'POST', body: { size: copy.length } })).status, 200);
+  assert.equal((await part(owner, png)).status, 415);
+  assert.equal((await part(owner, copy.subarray(0, 300))).status, 200);
+  assert.equal((await part(owner, copy.subarray(300), 2)).status, 200);
+  assert.equal((await owner(base + '/smooth/finish', { method: 'POST', body: { upload: id, etags: ['1', '2'], size: copy.length + 1 } })).status, 400);
+  assert.equal((await owner(base + '/smooth/finish', { method: 'POST', body: { upload: id, etags: ['1', '2'], size: copy.length } })).status, 200);
+  assert.ok((await library(guest)).items[0].smooth > 0);
+  const { url } = await (await guest(base + '/link')).json();
+  const smoothUrl = url + (url.includes('?') ? '&' : '?') + 'q=smooth';
+  const range = await guest(smoothUrl, { headers: { range: 'bytes=0-9' } });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-range'), 'bytes 0-9/' + copy.length);
+  assert.equal((await guest(url)).headers.get('content-length'), String(mp4.length));
+  assert.equal((await app.client()(smoothUrl)).status, 401);
+  await owner(base, { method: 'DELETE' });
+  assert.equal((await guest(smoothUrl)).status, 404);
+  assert.equal((await owner(base + '/purge', { method: 'DELETE' })).status, 200);
 });
 
 test('a TV signs in with a short code that works once and expires', async () => {

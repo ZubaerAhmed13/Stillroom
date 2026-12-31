@@ -188,7 +188,7 @@ export function openMedia(db, blobs, { chunkSize, now, storageLimit = FREE_STORA
       const expires = now() + LINK_DURATION;
       return { url: '/api/media/' + id + '/content?expires=' + expires + '&token=' + sign(item, user, expires), expires };
     },
-    async content(request, response, id, user, params) {
+    async content(request, response, id, user, params, copy) {
       const item = findStatus(id, ['ready']);
       const expires = Number(params.get('expires'));
       const token = params.get('token') || '';
@@ -196,21 +196,22 @@ export function openMedia(db, blobs, { chunkSize, now, storageLimit = FREE_STORA
           !timingSafeEqual(Buffer.from(token), Buffer.from(sign(item, user, expires)))) {
         throw new HttpError(403, 'This media link is invalid or has expired.');
       }
-      if (await blobs.size(id) !== item.size) throw new HttpError(404, 'The media file is unavailable.');
-      const range = parseRange(request.headers.range, item.size);
+      const size = copy ? copy.size : item.size;
+      if (!copy && await blobs.size(id) !== size) throw new HttpError(404, 'The media file is unavailable.');
+      const range = parseRange(request.headers.range, size);
       response.setHeader('accept-ranges', 'bytes');
       if (!range) {
-        response.writeHead(416, { 'content-range': 'bytes */' + item.size });
+        response.writeHead(416, { 'content-range': 'bytes */' + size });
         response.end();
         return;
       }
-      response.setHeader('content-type', item.mime);
+      response.setHeader('content-type', copy ? 'video/mp4' : item.mime);
       response.setHeader('content-length', range.end - range.start + 1);
-      if (request.headers.range) response.setHeader('content-range', 'bytes ' + range.start + '-' + range.end + '/' + item.size);
+      if (request.headers.range) response.setHeader('content-range', 'bytes ' + range.start + '-' + range.end + '/' + size);
       response.writeHead(request.headers.range ? 206 : 200);
       if (request.method === 'HEAD') return response.end();
       try {
-        await pipeline(blobs.read(id, range), response);
+        await pipeline(copy ? copy.read(range) : blobs.read(id, range), response);
       } catch (error) {
         if (!['ERR_STREAM_PREMATURE_CLOSE', 'ECONNRESET'].includes(error.code)) throw error;
       }

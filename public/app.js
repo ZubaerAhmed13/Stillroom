@@ -1,11 +1,11 @@
-import { buildGallery, canResume, clock, filters, homeRows, isReel, isUnmeasured, isVideo, moveItem, reelItems, remoteKey, shuffleMedia } from './gallery.mjs';
+import { buildGallery, canResume, clock, filters, homeRows, isReel, isUnmeasured, isVideo, moveItem, needsSmooth, shuffleMedia } from './gallery.mjs';
 import { focusables, focusOn, installFocus } from './focus.mjs';
 import { closePhoto, connectPhoto, openPhoto, photo, photoKey } from './photo.mjs';
 import { connectPlayer, minimise, play, playback, player, playerKey, setMode, setSleep, stop } from './player.mjs';
 import { previewFromLibrary } from './previews.mjs';
-import { closeReels, connectReels, openReels, paintReel, reelKey, reels } from './reels.mjs';
-import { byId, isOwner, isTv, loadLibrary, patchItem, resolveList, setFavourite, setLater, state } from './store.mjs';
-import { chooseFiles, pauseUpload, runUpload, uploading, uploadMarkup } from './upload.mjs';
+import { closeReels, connectReels, openReels, reelKey, reels, refreshQuiet } from './reels.mjs';
+import { byId, isOwner, isTv, loadLibrary, mediaLink, patchItem, resolveList, setFavourite, setLater, state } from './store.mjs';
+import { chooseFiles, freshFiles, pauseUpload, runUpload, uploading, uploadMarkup } from './upload.mjs';
 import { ago, bytes, count, date, esc, flash, icon, knownTint, previewUrl, request, settings, tintFrom } from './ui.mjs';
 
 const app = document.querySelector('#app');
@@ -82,12 +82,17 @@ function route(popped = false) {
     if (!shownPage) renderPage('/');
     if (view === 'reels') {
       if (player.item) stop();
-      const list = resolveList(rawKey ? key : 'reels');
-      const feed = rawKey && key !== 'reels' ? list.items.filter(isReel) : list.items;
+      // The Reels page mixes everything at random. A collection or search keeps its own order.
+      const random = !rawKey || key === 'reels';
+      const list = resolveList(random ? 'reels' : key);
+      const feed = random ? list.items : list.items.filter(isReel);
       const item = byId(id);
       const items = item && !feed.some(one => one.id === id) ? [item, ...feed] : feed;
-      if (openReels(items, id, list.label)) return;
-      flash('There are no reels yet. Upright videos appear here.');
+      if (openReels(items, id, list.label, { random })) {
+        if (!id) history.replaceState(null, '', '#/reels/' + reels.items[reels.index].id + '/reels');
+        return;
+      }
+      flash('There are no videos yet.');
       navigate('/', { replace: true });
       return;
     }
@@ -283,40 +288,87 @@ function selectBar() {
     <button class="button primary" type="button" data-action="select">Done</button></div>`;
 }
 
-/* Previews are made in the owner's browser, one at a time, while nothing is playing. */
+/* The owner's browser prepares videos one at a time while nothing is playing: previews first, then 1080p copies of heavy videos. */
 const skipped = new Set();
-let previewRun = null;
+let preparing = null;
+let progress = null;
 const withoutPreview = () => state.items.filter(item => !item.poster && !skipped.has(item.id));
+const canConvert = 'VideoEncoder' in window && 'VideoDecoder' in window;
+const onPhone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const withoutSmooth = () => state.items.filter(item => needsSmooth(item) && !skipped.has('smooth:' + item.id));
 function previewBanner() {
-  const left = isOwner() && !isTv() ? withoutPreview().length : 0;
-  if (!left) return '';
-  return `<div class="banner" id="preview-banner">${icon('info')}<p><strong>${previewRun ? 'Creating previews' : count(left, 'item') + ' without a preview'}</strong><span>${previewRun ? left + ' left. You can keep using Stillroom, but leave this page open.' : 'Previews make the library faster and show pictures while you skip through a video.'}</span></p>
-    <button class="button" type="button" data-action="previews">${previewRun ? 'Pause' : 'Create previews'}</button></div>`;
+  if (!isOwner() || isTv()) return '';
+  const previews = withoutPreview().length;
+  const heavy = withoutSmooth().length;
+  if (!previews && !heavy) return '';
+  let title, text, action;
+  if (previews) {
+    title = preparing ? 'Creating previews' : count(previews, 'item') + ' without a preview';
+    text = preparing ? previews + ' left. You can keep using Stillroom, but leave this page open.' : 'Previews make the library faster and show pictures while you skip through a video.';
+    action = 'Create previews';
+  } else {
+    title = preparing ? 'Making ' + (heavy === 1 ? 'a 4K video' : heavy + ' large videos') + ' play smoothly' : count(heavy, 'large video') + ' may stutter';
+    text = preparing ? (progress === null ? 'Getting the video.' : Math.round(progress * 100) + '% of this video.') + ' You can keep using Stillroom, but leave this page open.'
+      : canConvert ? 'Stillroom can add a lighter 1080p version. The original stays as it is.' + (onPhone ? ' This is quicker on a computer.' : '')
+        : 'Open Stillroom in Chrome, Edge or Safari on a computer to add a lighter version.';
+    action = canConvert ? 'Make smooth' : '';
+  }
+  return `<div class="banner" id="preview-banner">${icon('info')}<p><strong>${title}</strong><span>${text}</span></p>${preparing || action ? `<button class="button" type="button" data-action="previews">${preparing ? 'Pause' : action}</button>` : ''}</div>`;
 }
-async function createPreviews() {
-  if (previewRun || !isOwner()) return;
-  const run = previewRun = new AbortController();
-  const refreshBanner = () => { const old = document.querySelector('#preview-banner'); if (old) old.outerHTML = previewBanner() || '<div id="preview-banner" hidden></div>'; };
-  refreshBanner();
+function showBanner() {
+  const old = document.querySelector('#preview-banner');
+  if (old) old.outerHTML = previewBanner() || '<div id="preview-banner" hidden></div>';
+}
+const resting = signal => new Promise(resolve => {
+  const check = () => { if (signal.aborted || !(player.mode || reels.open || uploading())) resolve(); else setTimeout(check, 1500); };
+  check();
+});
+async function addSmooth(item, signal) {
+  progress = null;
+  const { makeSmooth, saveSmooth } = await import('./smooth.mjs');
+  let file = freshFiles.get(item.id);
+  if (!file) {
+    const response = await fetch((await mediaLink(item, false)).url, { signal });
+    if (!response.ok) throw new Error('The original could not be read.');
+    file = await response.blob();
+  }
+  let shown = 0;
+  const copy = await makeSmooth(file, { signal, onProgress: value => { progress = value; if (Date.now() - shown > 800) { shown = Date.now(); showBanner(); } } });
+  const smooth = await saveSmooth(item.id, copy, signal);
+  freshFiles.delete(item.id);
+  patchItem(item.id, { smooth });
+}
+async function prepare(asked = false) {
+  if (preparing || !isOwner()) return;
+  const run = preparing = new AbortController();
+  run.asked = asked;
+  const { signal } = run;
   let made = 0;
-  for (let next = withoutPreview()[0]; next && !run.signal.aborted; next = withoutPreview()[0]) {
-    while ((player.mode === 'full' || reels.open || document.hidden) && !run.signal.aborted) await new Promise(resolve => setTimeout(resolve, 1500));
-    if (run.signal.aborted) break;
+  for (;;) {
+    showBanner();
+    await resting(signal);
+    if (signal.aborted) break;
+    const next = withoutPreview()[0];
+    const heavy = next || !canConvert || (onPhone && !run.asked) ? null : withoutSmooth()[0];
+    if (!next && !heavy) break;
     try {
-      patchItem(next.id, await previewFromLibrary(next, run.signal));
+      if (heavy) { await addSmooth(heavy, signal); flash(heavy.title + ' now has a smooth version.'); continue; }
+      patchItem(next.id, await previewFromLibrary(next, signal));
       made++;
       const fresh = byId(next.id);
       for (const element of document.querySelectorAll('.card[data-id="' + next.id + '"] .thumb')) element.outerHTML = thumb(fresh, Boolean(element.closest('.tall')));
       hydrate(app);
     } catch (error) {
-      if (run.signal.aborted) break;
+      if (signal.aborted) break;
       if (error.status === 401) { handle(error); break; }
-      skipped.add(next.id);
+      if (error instanceof TypeError && !navigator.onLine) break;
+      skipped.add(heavy ? 'smooth:' + heavy.id : next.id);
+      if (heavy) flash(error.code === 'storage_limit' ? error.message : 'A smooth version of ' + heavy.title + ' could not be made here. Try Chrome on a computer.');
     }
-    refreshBanner();
   }
-  previewRun = null;
-  refreshBanner();
+  if (preparing === run) preparing = null;
+  progress = null;
+  showBanner();
   // Upright videos move to Reels once their shape is known.
   if (made && state.user && !sheet.open && !isOverlay(here()) && !state.selecting) { rememberPlace(); route(); }
 }
@@ -355,9 +407,10 @@ function accountPage() {
     ${isTv() ? '' : `<section class="panel"><h2>Sign in a TV</h2><p class="muted">Open Stillroom on the TV, choose Sign in with a code, then type the code here. Only use a code from your own TV.</p>${linkForm('')}</section>`}
     <section class="panel"><h2>This device</h2>
       <div class="setting"><span><strong>Layout</strong><small>Use TV layout if a TV or projector shows the phone version.</small></span><span class="segments" data-row="bar">${[['auto', 'Auto'], ['tv', 'TV'], ['web', 'Phone and computer']].map(([value, label]) => `<button type="button" data-action="layout" data-value="${value}" data-key="layout-${value}" aria-pressed="${layout === value}" ${layout === value ? 'data-first' : ''}>${label}</button>`).join('')}</span></div>
+      ${toggle('cleanReels', 'Hide names and buttons', 'Reels and photos show only the picture. Pause a reel or tap a photo to see everything.', true)}
       ${toggle('autoplay', 'Autoplay', 'Start the next video when one ends.', true)}${toggle('loop', 'Repeat', 'Play each video again when it ends. Reels always repeat.', false)}
       ${isTv() ? toggle('pointerRemote', 'Pointer remote', 'Move the pointer up or down to change reels.', true) : ''}</section>
-    <section class="panel"><h2>${isTv() ? 'Remote control' : 'Keyboard and remote'}</h2><dl class="keys"><dt>Arrows</dt><dd>Move around. In a video, left and right always skip.</dd><dt>OK or Enter</dt><dd>Open, play or pause.</dd><dt>Back</dt><dd>Return to the last screen.</dd>${isTv() ? '' : '<dt>J, K, L</dt><dd>Back 10 seconds, play or pause, forward 10 seconds.</dd><dt>F, M, N, P</dt><dd>Full screen, sound, next, previous.</dd><dt>0 to 9</dt><dd>Jump to that part of the video.</dd>'}</dl>
+    <section class="panel"><h2>${isTv() ? 'Remote control' : 'Keyboard and remote'}</h2><dl class="keys"><dt>Arrows</dt><dd>Move around. In a video, left and right always skip.</dd><dt>OK or Enter</dt><dd>Open, play or pause.</dd><dt>Back</dt><dd>Return to the last screen.</dd>${isTv() ? '' : '<dt>J, K, L</dt><dd>Back 10 seconds, play or pause, forward 10 seconds.</dd><dt>F, M, N, P</dt><dd>Full screen, sound, next, previous.</dd><dt>0 to 9</dt><dd>Jump to that part of the video.</dd><dt>H</dt><dd>In Reels, always show or hide names and buttons.</dd>'}</dl>
       <p class="key-test" id="key-test" role="status">${esc(lastKey)}</p></section>
     ${isTv() ? '' : `<section class="panel"><h2>Add Stillroom to your phone</h2><p class="muted">On iPhone, open the Share menu in Safari and choose Add to Home Screen. On Android, open the browser menu and choose Install app or Add to Home screen.</p></section>`}`;
 }
@@ -446,10 +499,11 @@ function ask(title, text, yes, danger = true) {
 }
 const choice = (action, name, label, data = '', note = '') => `<button class="choice" type="button" data-action="${action}" ${data}>${name ? icon(name) : '<i></i>'}<span>${label}${note ? `<small>${note}</small>` : ''}</span></button>`;
 
+const qualityChoice = item => item.smooth ? choice('quality', 'settings', settings.get('quality', 'smooth') === 'original' ? 'Play the smooth 1080p version' : 'Play the original quality', '', 'For all large videos on this device') : '';
 function itemMenu(item, list = '') {
   const data = `data-id="${item.id}"`;
   const inPlaylist = list.startsWith('p:') && isOwner();
-  openSheet(item.title, `<div class="choices">${choice('later', 'later', item.later ? 'Remove from Watch later' : 'Watch later', data)}
+  openSheet(item.title, `<div class="choices">${list === 'reel' ? choice('clean', 'info', settings.get('cleanReels', true) ? 'Always show names and buttons' : 'Hide names and buttons while playing') + qualityChoice(item) : ''}${choice('later', 'later', item.later ? 'Remove from Watch later' : 'Watch later', data)}
     ${isOwner() ? choice('add-playlist', 'playlistAdd', 'Add to a playlist', data) + choice('move', 'collection', 'Move to a collection', data, esc(item.collectionName || 'Not in a collection')) + choice('favourite', 'heart', item.favourite ? 'Remove from favourites' : 'Add to favourites', data) + choice('edit', 'edit', 'Edit title and description', data) : ''}
     ${item.watched ? choice('forget', 'history', 'Remove from history', data) : ''}${inPlaylist ? choice('unlist', 'close', 'Remove from this playlist', data + ` data-playlist="${list.slice(2)}"`) : ''}
     ${isOwner() ? choice('trash', 'trash', 'Move to trash', data) : ''}</div><p class="muted sheet-note">${esc(item.name)} · ${bytes(item.size)}${item.width ? ' · ' + item.width + ' × ' + item.height : ''}</p>`);
@@ -479,7 +533,7 @@ function editSheet(item) {
 function playbackSheet() {
   const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
   const option = (action, value, label, on) => `<button type="button" data-action="${action}" data-value="${value}" aria-pressed="${on}" ${on ? 'data-first' : ''}>${label}</button>`;
-  openSheet('Playback', `<h3>Speed</h3><div class="segments wrap" data-row="bar">${speeds.map(value => option('speed', value, value === 1 ? 'Normal' : value + '×', playback.speed === value)).join('')}</div>
+  openSheet('Playback', `${playback.smooth === null ? '' : `<h3>Quality</h3><div class="segments wrap" data-row="bar">${option('quality-set', 'smooth', 'Smooth, 1080p', playback.smooth)}${option('quality-set', 'original', 'Original', !playback.smooth)}</div>`}<h3>Speed</h3><div class="segments wrap" data-row="bar">${speeds.map(value => option('speed', value, value === 1 ? 'Normal' : value + '×', playback.speed === value)).join('')}</div>
     <h3>When this video ends</h3><div class="segments wrap" data-row="bar">${[['next', 'Play the next one'], ['loop', 'Repeat this one'], ['stop', 'Stop']].map(([value, label]) => option('ending', value, label, value === (playback.loop ? 'loop' : settings.get('autoplay', true) ? 'next' : 'stop'))).join('')}</div>
     <h3>Sleep timer${playback.sleep ? ' · ' + count(playback.sleep, 'minute') + ' left' : ''}</h3><div class="segments wrap" data-row="bar">${[[0, 'Off'], [15, '15 min'], [30, '30 min'], [60, '1 hour']].map(([value, label]) => option('sleep', value, label, !value && !playback.sleep)).join('')}</div>`);
 }
@@ -492,7 +546,7 @@ function handle(error) {
 }
 function endSession() {
   closeReels(); closePhoto(); stop();
-  if (previewRun) previewRun.abort();
+  if (preparing) preparing.abort();
   Object.assign(state, { user: null, items: [], collections: [], playlists: [], owner: null, invite: null, selecting: null, query: '', filter: 'all', sort: 'new' });
   shownPage = null;
   places.clear();
@@ -589,7 +643,7 @@ const actions = {
   'edit-playlist': element => nameSheet('playlist', state.playlists.find(one => one.id === element.dataset.id)),
   'delete-collection': element => removeList('collection', element.dataset.id), 'delete-playlist': element => removeList('playlist', element.dataset.id),
   'clear-history': async () => { if (!await ask('Clear history?', 'This also forgets where you stopped in each video.', 'Clear history')) return; await request('/api/history/clear', { method: 'POST', body: {} }); await reload(); },
-  previews: () => { if (previewRun) previewRun.abort(); else createPreviews(); },
+  previews: () => { if (preparing) preparing.abort(); else { skipped.clear(); prepare(true); } },
   upload: () => openSheet('Upload', uploadMarkup()), 'upload-pause': pauseUpload,
   'discard-upload': async element => { await request('/api/uploads/' + element.dataset.id, { method: 'DELETE' }); await loadLibrary(); openSheet('Upload', uploadMarkup()); flash('Upload canceled.'); },
   'copy-invite': async () => { const input = document.querySelector('#invite-url'); try { await navigator.clipboard.writeText(input.value); flash('Link copied.'); } catch (error) { input.select(); flash('Copy the selected link.'); } },
@@ -601,6 +655,16 @@ const actions = {
   speed: element => { playback.speed = Number(element.dataset.value); closeSheet(); },
   ending: element => { playback.loop = element.dataset.value === 'loop'; settings.set('autoplay', element.dataset.value !== 'stop'); closeSheet(); },
   sleep: element => { const minutes = Number(element.dataset.value); setSleep(minutes); closeSheet(); flash(minutes ? 'The video will pause in ' + minutes + ' minutes.' : 'Sleep timer off.'); },
+  clean: async () => { settings.set('cleanReels', !settings.get('cleanReels', true)); await closeSheet(); refreshQuiet(); },
+  quality: async () => {
+    settings.set('quality', settings.get('quality', 'smooth') === 'original' ? 'smooth' : 'original');
+    await closeSheet();
+    const item = reels.items[reels.index];
+    closeReels();
+    route();
+    if (item) flash(settings.get('quality', 'smooth') === 'original' ? 'Playing originals on this device.' : 'Playing smooth versions on this device.');
+  },
+  'quality-set': async element => { await closeSheet(); await playback.setSmooth(element.dataset.value === 'smooth'); },
   'login-code': () => signedOut('code'), 'login-password': () => signedOut('login')
 };
 
@@ -701,7 +765,7 @@ document.addEventListener('input', event => {
 });
 
 const forms = {
-  'upload-form': () => runUpload({ refresh: reload, close: closeSheet }),
+  'upload-form': async () => { await runUpload({ refresh: reload, close: closeSheet }); prepareSoon(); },
   'invite-form': async data => { state.invite = await request('/api/invites', { method: 'POST', body: { email: data.get('email') } }); await reload(); },
   'edit-form': async (data, form) => {
     const changes = { title: data.get('title'), description: data.get('description') };
@@ -799,17 +863,25 @@ async function startPairing() {
   pairTimer = setTimeout(poll, 3000);
 }
 
+// Starts by itself on a computer. Phones make previews, but wait for a tap before the heavier work.
+function prepareSoon() {
+  const link = navigator.connection;
+  if (!isOwner() || isTv() || (link && (link.saveData || link.type === 'cellular'))) return;
+  if (withoutPreview().length || (!onPhone && canConvert && withoutSmooth().length)) prepare();
+}
+
 async function begin(user) {
   state.user = user;
   await loadLibrary();
+  // Refreshing Reels starts a new random order instead of repeating the last video.
+  if (/^\/reels\/[^/]+\/reels$/.test(here())) history.replaceState(null, '', '#/reels');
   route();
-  const link = navigator.connection;
-  if (isOwner() && !isTv() && withoutPreview().length && !(link && (link.saveData || link.type === 'cellular'))) createPreviews();
+  prepareSoon();
 }
 
 /* Start */
 connectPlayer({ leave, open: openItem, closed: () => { if (!isOverlay(here())) rerender(); }, menu: item => itemMenu(item, player.listKey || ''), playlist: playlistSheet, sheet: playbackSheet, toggleLater: guarded(toggleLater), toggleFavourite: guarded(toggleFavourite) });
-connectReels({ leave, moved: item => history.replaceState(null, '', '#/reels/' + item.id + '/' + encodeURIComponent((here().split('/')[3] && decodeURIComponent(here().split('/')[3])) || 'reels')), menu: itemMenu, toggleLater: guarded(toggleLater), toggleFavourite: guarded(toggleFavourite) });
+connectReels({ leave, moved: item => history.replaceState(null, '', '#/reels/' + item.id + '/' + encodeURIComponent((here().split('/')[3] && decodeURIComponent(here().split('/')[3])) || 'reels')), menu: item => itemMenu(item, 'reel'), toggleLater: guarded(toggleLater), toggleFavourite: guarded(toggleFavourite) });
 connectPhoto({ leave, moved: item => navigate('/photo/' + item.id + '/' + (here().split('/')[3] || 'photos'), { replace: true }), menu: itemMenu, toggleLater: guarded(toggleLater), toggleFavourite: guarded(toggleFavourite) });
 installFocus({
   back,

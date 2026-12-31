@@ -13,13 +13,15 @@ The app uses built-in Node.js modules, SQLite, and local files. It starts with a
 
 ## Use the library
 
-- **Home** shows unfinished videos first, then reels, new videos, Watch later, each collection and photos. **Reels** plays upright videos one after another. Wide videos open in the player.
+- **Home** shows unfinished videos first, then reels, new videos, Watch later, each collection and photos. **Reels** plays all videos in a new random order each time, and recently shown ones come later. Reels opened from a collection, playlist or search keep that order.
+- **Names and buttons hide** while a reel or photo is showing. Tap, press OK or move the mouse to see them. The switch is under **Account**, in **More** beside a reel, and on the H key.
 - **On a TV or projector**, everything works with the arrows, OK and Back. Left and Right always skip in a video, and holding the button skips faster. Some remotes move a pointer instead, which also works. If a TV shows the phone layout, open **Account → Layout → TV** or add `?tv=1` to the address. **Account** also shows which button the remote last sent.
 - **Sign in a TV** with the code or QR code on its screen. Approve it on a signed-in phone under **Account → Sign in a TV**. Codes work once and end after ten minutes. Remembered devices stay signed in while they are used at least every 30 days.
 - **On a phone**, double tap the sides of a video to skip, hold for double speed, and pull down to keep the video playing in the corner. Add Stillroom to the Home Screen to open it like an app.
 - **On a computer**, use J, K and L to skip and pause, F for full screen, M for sound, N and P for next and previous, and 0 to 9 to jump.
 - **Library** filters by type, sorts, and shows Watch later and History for each person. The owner can select several items at once, group them in collections, build playlists in any order, and mark favourites.
 - **Previews** are made in the owner's browser during upload. For older items they are made the next time the owner opens Stillroom on a phone or computer. They are private and stored next to the originals.
+- **Very large videos**, such as 4K, get a lighter 1080p H.264 version that phones, TVs and browsers can play without stutter. The owner's browser makes it on a computer with a current Chrome, Edge or Safari, after an upload or the next time Stillroom is open. The original stays, and **Playback → Quality** can play it. Both count towards storage. The conversion uses [Mediabunny](https://mediabunny.dev), licensed under MPL-2.0.
 - **Manage** opens storage, uploads, guests and Trash. Guest links work once and end after seven days. Pending links and active guests share ten places. Removing access signs the guest out.
 - Formats are JPG, PNG, WebP, GIF, MP4, MOV and WebM, up to 4 GiB each. HEIC photos are converted to JPG when the browser can open them, as Safari can. Whether a video plays depends on its codec and the device. H.264 in MP4 works almost everywhere.
 

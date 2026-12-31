@@ -5,6 +5,8 @@ import { bytes, count, esc, flash, icon, request } from './ui.mjs';
 const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm' };
 const extension = name => name.split('.').pop().toLowerCase();
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent);
+// Large originals wait here so that their smooth version can be made without downloading them again.
+export const freshFiles = new Map();
 let queue = [];
 let active = null;
 export const uploading = () => Boolean(active);
@@ -119,6 +121,7 @@ export async function runUpload({ refresh, close }) {
         // A missing preview never fails an upload. The library offers to create it later.
         update(index, 'Creating preview', 1);
         const url = URL.createObjectURL(file);
+        if (mime.startsWith('video/')) freshFiles.set(upload.id, file);
         try { await savePreviews(upload.id, await drawPreviews(url, mime.startsWith('video/') ? 'video' : 'photo', signal), signal); }
         catch (error) { if (signal.aborted) throw error; }
         finally { URL.revokeObjectURL(url); }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { adjacentItem, buildGallery, canResume, clock, homeRows, moveItem, nearest, reelItems, remoteKey, seekStep, shuffleMedia, swipeStep } from '../public/gallery.mjs';
+import { adjacentItem, buildGallery, canResume, clock, homeRows, moveItem, nearest, reelItems, remoteKey, seekStep, shuffleMedia, swipeStep, freshOrder, isHeavy, needsSmooth } from '../public/gallery.mjs';
 
 const item = (id, title, kind, date, name = title) => ({ id, title, kind, name, created: Date.parse(date) });
 const media = [
@@ -88,4 +88,28 @@ test('discovery plays every candidate once and avoids an immediate repeat when r
   assert.deepEqual(queue.map(entry => entry.id), ['c', 'b', 'a']);
   assert.deepEqual(media.map(entry => entry.id), ['b', 'c', 'a']);
   assert.deepEqual(shuffleMedia([media[0]], 'b').map(entry => entry.id), ['b']);
+});
+
+test('heavy videos are found by picture size or by data rate', () => {
+  const shape = (width, height, size, duration, more = {}) => ({ kind: 'video', mime: 'video/mp4', width, height, size, duration, ...more });
+  assert.equal(isHeavy(shape(2160, 3840, 56e6, 17)), true);
+  assert.equal(isHeavy(shape(2560, 1440, 5e6, 17)), true);
+  assert.equal(isHeavy(shape(1920, 1080, 60e6, 20)), true);
+  assert.equal(isHeavy(shape(1080, 1920, 12e6, 17)), false);
+  assert.equal(isHeavy({ kind: 'image', mime: 'image/jpeg', width: 6000, height: 4000 }), false);
+  assert.equal(needsSmooth(shape(2160, 3840, 56e6, 17)), true);
+  assert.equal(needsSmooth(shape(2160, 3840, 56e6, 17, { smooth: 5 })), false);
+});
+
+test('a random feed uses every video once and keeps recently shown ones for later', () => {
+  const items = [...'abcdefghij'].map(id => ({ id }));
+  const recent = ['j', 'i', 'h', 'g'];
+  for (let round = 0; round < 40; round++) {
+    const order = freshOrder(items, recent).map(item => item.id);
+    assert.deepEqual([...order].sort(), items.map(item => item.id));
+    assert.ok(order.slice(0, 6).every(id => !recent.includes(id)));
+    assert.deepEqual(order.slice(8).sort(), ['g', 'h']);
+  }
+  const starts = new Set(Array.from({ length: 80 }, () => freshOrder(items)[0].id));
+  assert.ok(starts.size > 4);
 });

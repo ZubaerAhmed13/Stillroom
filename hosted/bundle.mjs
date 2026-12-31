@@ -6,8 +6,11 @@ const target = ['chrome68', 'safari14', 'firefox78'];
 const here = path => new URL('../' + path, import.meta.url);
 const types = { svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
 const assets = {};
-const app = await build({ entryPoints: [here('public/app.js').pathname], bundle: true, minify: true, format: 'esm', target, supported: { destructuring: true }, write: false, legalComments: 'inline' });
+const app = await build({ entryPoints: [here('public/app.js').pathname], bundle: true, external: ['./smooth.mjs'], minify: true, format: 'esm', target, supported: { destructuring: true }, write: false, legalComments: 'inline' });
 assets['/app.js'] = { type: 'text/javascript; charset=utf-8', body: app.outputFiles[0].text };
+// The video converter is large and needs a recent browser, so it is a separate file that loads only when used.
+const converter = await build({ entryPoints: [here('public/smooth.mjs').pathname], bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, legalComments: 'inline' });
+assets['/smooth.mjs'] = { type: 'text/javascript; charset=utf-8', body: converter.outputFiles[0].text };
 const style = await transform(await readFile(here('public/style.css'), 'utf8'), { loader: 'css', minify: true });
 assets['/style.css'] = { type: 'text/css; charset=utf-8', body: style.code };
 assets['/index.html'] = { type: 'text/html; charset=utf-8', body: await readFile(here('public/index.html'), 'utf8') };

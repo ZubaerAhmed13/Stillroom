@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { digest } from './access.mjs';
 import { atomic, listCollections } from './catalog.mjs';
@@ -55,7 +56,7 @@ export async function openLibrary(db, media, { dataDir, now }) {
       return {
         items: rows.map(row => ({
           ...describe(row, user.role === 'owner'),
-          duration: row.duration, width: row.width, height: row.height, poster: row.poster_at, board: row.board_at,
+          smooth: row.smooth_at, duration: row.duration, width: row.width, height: row.height, poster: row.poster_at, board: row.board_at,
           position: row.position || 0, done: Boolean(row.done), watched: row.watched, later: row.later
         })),
         collections: listCollections(db),
@@ -146,8 +147,32 @@ export async function openLibrary(db, media, { dataDir, now }) {
         throw error;
       }
     },
+    async beginSmooth(id, size) {
+      if (!ready(id).mime.startsWith('video/') || !Number.isSafeInteger(size) || size < 1 || size > 2e9) throw new HttpError(400, 'Invalid video version.');
+      await rm(pathFor(id, 'part'), { force: true });
+      return { upload: id, chunkSize: 8 * 1024 * 1024 };
+    },
+    async smoothPart(id, part, bytes) {
+      ready(id);
+      if (part === 1 && !hasMediaSignature(bytes, 'video/mp4')) throw new HttpError(415, 'The smooth version must be an MP4 video.');
+      await appendFile(pathFor(id, 'part'), bytes, { mode: 0o600 });
+      return { etag: String(part) };
+    },
+    async finishSmooth(id, size) {
+      ready(id);
+      if ((await stat(pathFor(id, 'part'))).size !== size) throw new HttpError(400, 'The smooth version could not be verified.');
+      await rename(pathFor(id, 'part'), pathFor(id, 'smooth'));
+      const smooth = now();
+      db.prepare('UPDATE media SET smooth_at = ?, smooth_bytes = ? WHERE id = ?').run(smooth, size, id);
+      return { smooth };
+    },
+    smoothCopy(id) {
+      const row = ready(id);
+      if (!row.smooth_at) throw new HttpError(404, 'This version is not ready yet.');
+      return { size: row.smooth_bytes, read: range => createReadStream(pathFor(id, 'smooth'), range) };
+    },
     async discardPreviews(id) {
-      await Promise.all(['poster', 'board'].map(kind => rm(pathFor(id, kind), { force: true })));
+      await Promise.all(['poster', 'board', 'smooth', 'part'].map(kind => rm(pathFor(id, kind), { force: true })));
     },
     pairStart() {
       const code = pairCode();

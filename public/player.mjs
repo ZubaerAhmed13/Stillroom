@@ -1,8 +1,8 @@
 import { canResume, clock, isVideo, remoteKey, seekStep } from './gallery.mjs';
 import { focusables, focusOn, step } from './focus.mjs';
 import { BOARD, boardCell } from './previews.mjs';
-import { byId, isOwner, isTv, resolveList, saveProgress } from './store.mjs';
-import { ago, count, date, esc, flash, icon, knownTint, previewUrl, request, settings, tintFrom } from './ui.mjs';
+import { byId, directUrl, isOwner, isTv, mediaLink, playsSmooth, resolveList, saveProgress } from './store.mjs';
+import { ago, date, esc, flash, icon, knownTint, previewUrl, settings, tintFrom } from './ui.mjs';
 
 const root = document.querySelector('#player');
 const $ = query => root.querySelector(query);
@@ -81,7 +81,7 @@ export function controls(visible, focus) {
     if (!video.paused && !video.ended) hideTimer = setTimeout(() => {
       const busy = document.querySelector('#sheet').open || (document.documentElement.dataset.input === 'keys' && !isTv() && $('.bar').contains(document.activeElement));
       if (busy) controls(true); else controls(false);
-    }, isTv() ? 5000 : 3000);
+    }, isTv() ? 4000 : 2500);
   } else if (stage.contains(document.activeElement)) stage.focus({ preventScroll: true });
 }
 
@@ -166,8 +166,10 @@ function cancelNext() {
   $('.next-card').hidden = true;
 }
 
-async function source(item) {
-  const link = await request('/api/media/' + item.id + '/link');
+async function source(item, checked) {
+  const direct = !checked && directUrl(item);
+  if (direct) { linkExpires = Infinity; return direct; }
+  const link = await mediaLink(item);
   linkExpires = link.expires || Infinity;
   return link.url;
 }
@@ -335,6 +337,20 @@ export function setSleep(minutes) {
 export const playback = {
   get speed() { return video.playbackRate; },
   set speed(value) { video.playbackRate = value; settings.set('speed', value); },
+  get smooth() { return player.item && player.item.smooth ? playsSmooth(player.item) : null; },
+  async setSmooth(on) {
+    settings.set('quality', on ? 'smooth' : 'original');
+    if (!player.item) return;
+    const { item } = player;
+    const time = video.currentTime;
+    const paused = video.paused;
+    const url = await source(item);
+    if (player.item !== item) return;
+    video.addEventListener('loadedmetadata', () => { video.currentTime = time; }, { once: true });
+    video.src = url;
+    video.playbackRate = settings.get('speed', 1);
+    if (!paused) start();
+  },
   get loop() { return video.loop; },
   set loop(value) { video.loop = value; settings.set('loop', value); },
   get sleep() { return sleepUntil ? Math.max(1, Math.round((sleepUntil - Date.now()) / 60000)) : 0; }
@@ -387,6 +403,19 @@ video.addEventListener('timeupdate', () => {
   if (pending === null) paint();
   if (!video.paused && Date.now() - lastSaved > 15000) store();
 });
+// If this device cannot keep up with an original, change to the lighter copy by itself.
+let frames = { total: 0, dropped: 0 };
+setInterval(() => {
+  if (!player.item || video.paused || !video.getVideoPlaybackQuality || playback.smooth !== false || document.hidden) return;
+  const { totalVideoFrames: total, droppedVideoFrames: dropped } = video.getVideoPlaybackQuality();
+  const shown = total - frames.total;
+  const lost = dropped - frames.dropped;
+  frames = { total, dropped };
+  if (shown < 60 || lost / shown < 0.2) return;
+  playback.setSmooth(true);
+  flash('This device cannot play the original smoothly, so the 1080p version is playing.');
+}, 4000);
+video.addEventListener('emptied', () => { frames = { total: 0, dropped: 0 }; });
 video.addEventListener('progress', paint);
 video.addEventListener('loadedmetadata', () => {
   root.classList.toggle('tall', video.videoHeight > video.videoWidth);
@@ -429,7 +458,7 @@ video.addEventListener('error', async () => {
     retried = true;
     const time = video.currentTime;
     try {
-      const url = await source(item);
+      const url = await source(item, true);
       if (!player.item || player.item.id !== item.id) return;
       video.addEventListener('loadedmetadata', () => { video.currentTime = time; }, { once: true });
       video.src = url;
@@ -528,6 +557,7 @@ function release(event) {
 }
 stage.addEventListener('pointerup', release);
 stage.addEventListener('pointercancel', release);
+stage.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse' && !video.paused && !document.fullscreenElement && $('.next-card').hidden) controls(false); });
 stage.addEventListener('contextmenu', event => { if (press) event.preventDefault(); });
 
 addEventListener('keyup', () => { if (presses) { presses = 0; setTimeout(() => { if (pending === null) peek(0, false); }, 500); } });

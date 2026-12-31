@@ -1,5 +1,5 @@
 import { byId, isOwner } from './store.mjs';
-import { date, esc, icon, knownTint, previewUrl, request, tintFrom } from './ui.mjs';
+import { date, esc, icon, knownTint, previewUrl, request, settings, tintFrom } from './ui.mjs';
 
 const root = document.querySelector('#photo');
 const button = (action, name, label) => `<button class="round" type="button" data-photo="${action}" aria-label="${label}" title="${label}">${icon(name)}</button>`;
@@ -9,7 +9,13 @@ root.innerHTML = `<div class="photo-frame"></div><p class="stage-message" role="
 const $ = query => root.querySelector(query);
 const frame = $('.photo-frame');
 export const photo = { items: [], item: null, playing: false };
-let hooks = {}, timer, wanted;
+let hooks = {}, timer, wanted, quietTimer;
+// Buttons fade after a moment. A tap, the mouse or a remote button brings them back.
+function reveal() {
+  clearTimeout(quietTimer);
+  root.classList.remove('bare');
+  if (settings.get('cleanReels', true)) quietTimer = setTimeout(() => { if (!root.querySelector('header:hover, nav:hover') && !document.querySelector('#sheet').open && document.documentElement.dataset.photoBar !== '1') root.classList.add('bare'); }, 3000);
+}
 export const connectPhoto = value => { hooks = value; };
 
 function paint() {
@@ -32,6 +38,7 @@ export async function openPhoto(items, item) {
   photo.items = items.some(entry => entry.id === item.id) ? items : [item, ...items];
   photo.item = item;
   wanted = item.id;
+  if (root.hidden) reveal();
   root.hidden = false;
   document.querySelector('#app').inert = true;
   document.documentElement.classList.add('watching');
@@ -61,6 +68,8 @@ export async function openPhoto(items, item) {
 export function closePhoto() {
   if (root.hidden) return;
   clearTimeout(timer);
+  clearTimeout(quietTimer);
+  document.documentElement.dataset.photoBar = '';
   photo.playing = false;
   photo.item = wanted = null;
   root.hidden = true;
@@ -85,6 +94,7 @@ root.addEventListener('click', event => {
   const target = event.target.closest('[data-photo]');
   if (target) { event.stopPropagation(); actions[target.dataset.photo](); }
 });
+root.addEventListener('pointermove', event => { if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) reveal(); });
 let press, lastTap = 0;
 frame.addEventListener('pointerdown', event => { press = { x: event.clientX, y: event.clientY }; });
 frame.addEventListener('pointerup', event => {
@@ -95,12 +105,12 @@ frame.addEventListener('pointerup', event => {
   if (frame.classList.contains('zoomed') && Math.hypot(dx, dy) > 10) return;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { stepPhoto(dx < 0 ? 1 : -1); return; }
   if (dy > 90) { hooks.leave(); return; }
-  if (Date.now() - lastTap < 320) { frame.classList.toggle('zoomed'); lastTap = 0; } else { lastTap = Date.now(); root.classList.toggle('bare'); }
+  if (Date.now() - lastTap < 320) { frame.classList.toggle('zoomed'); lastTap = 0; } else { lastTap = Date.now(); if (root.classList.contains('bare')) reveal(); else { clearTimeout(quietTimer); root.classList.add('bare'); } }
 });
 
 export function photoKey(key) {
   if (root.hidden || document.querySelector('#sheet').open) return false;
-  root.classList.remove('bare');
+  if (!['left', 'right', 'next', 'previous'].includes(key)) reveal();
   const inBar = $('.photo-top').contains(document.activeElement) && document.documentElement.dataset.photoBar === '1';
   if (key === 'up') { document.documentElement.dataset.photoBar = '1'; $('[data-photo="slideshow"]:not([hidden]), [data-photo="later"]').focus(); return true; }
   if (key === 'down') { document.documentElement.dataset.photoBar = ''; root.tabIndex = -1; root.focus(); return true; }

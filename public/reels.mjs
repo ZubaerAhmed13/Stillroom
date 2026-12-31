@@ -1,7 +1,7 @@
-import { clock, swipeStep } from './gallery.mjs';
+import { clock, freshOrder, swipeStep } from './gallery.mjs';
 import { focusables, focusOn } from './focus.mjs';
-import { byId, isOwner, isTv, saveProgress } from './store.mjs';
-import { ago, esc, icon, knownTint, previewUrl, request, settings, tintFrom } from './ui.mjs';
+import { byId, directUrl, isOwner, isTv, mediaLink, saveProgress } from './store.mjs';
+import { ago, esc, icon, knownTint, previewUrl, settings, tintFrom } from './ui.mjs';
 
 const root = document.querySelector('#reels');
 const side = (action, name, label, extra = '') => `<button class="reel-button" type="button" data-reel="${action}" ${extra}>${icon(name)}<span>${label}</span></button>`;
@@ -9,7 +9,7 @@ root.innerHTML = `
   <div class="reel-glow" aria-hidden="true"></div>
   <div class="reel-track"></div>
   <header class="reel-top"><button class="round" type="button" data-reel="leave" aria-label="Close reels">${icon('left')}</button><strong></strong></header>
-  <div class="reel-text"><h2></h2><p></p><p class="reel-hint">▲ ▼ next or previous &nbsp; ◀ ▶ skip &nbsp; OK pause</p></div>
+  <div class="reel-text"><h2></h2><p></p><p class="reel-hint">▲ ▼ next or previous &nbsp; ◀ ▶ skip &nbsp; OK pause and show buttons</p></div>
   <div class="reel-side">${side('mute', 'volume', 'Sound')}${side('later', 'later', 'Later')}${side('favourite', 'heart', 'Favourite')}${side('more', 'more', 'More')}
     <span class="reel-steps">${side('previous', 'arrowUp', 'Previous')}${side('next', 'down', 'Next')}</span></div>
   <button class="reel-sound" type="button" data-reel="mute" hidden>${icon('mute')} Turn on sound</button>
@@ -18,14 +18,33 @@ root.innerHTML = `
 const $ = query => root.querySelector(query);
 const track = $('.reel-track');
 
-export const reels = { items: [], index: 0, open: false, label: '' };
+export const reels = { items: [], index: 0, open: false, label: '', pool: null };
 let hooks = {};
 let slides = new Map();
 let muted = false;
 let moving = 0;
-let seekTimer, target = null;
+let seekTimer, quietTimer, aheadTimer, target = null;
 export const connectReels = value => { hooks = value; };
-const current = () => slides.get(reels.items[reels.index] && reels.items[reels.index].id);
+// Slides are kept by position, because a random feed can show the same video again later.
+const current = () => slides.get(reels.index);
+
+/* The picture stays clean while a reel plays. Pausing, moving a mouse or the Tab key brings the names and buttons back. */
+const canHover = matchMedia('(hover: hover)').matches;
+const hides = () => settings.get('cleanReels', true);
+export function reveal(time = 0) {
+  clearTimeout(quietTimer);
+  root.classList.remove('quiet');
+  if (time) quietTimer = setTimeout(settle, time);
+}
+function settle() {
+  const slide = current();
+  if (!reels.open || !hides() || !slide || slide.video.paused) return;
+  const busy = document.querySelector('#sheet').open || press || (canHover && root.querySelector('.reel-side:hover, .reel-top:hover')) ||
+    (document.documentElement.dataset.input === 'keys' && document.activeElement.closest && document.activeElement.closest('.reel-side, .reel-top'));
+  if (busy) { quietTimer = setTimeout(settle, 1200); return; }
+  root.classList.add('quiet');
+}
+export function refreshQuiet() { if (hides()) reveal(600); else reveal(); }
 
 function remember(leaving) {
   const slide = current();
@@ -36,39 +55,60 @@ function remember(leaving) {
 function makeSlide(item) {
   const element = document.createElement('div');
   element.className = 'reel';
-  element.innerHTML = `${item.poster ? `<img src="${previewUrl(item)}" alt="">` : ''}<video playsinline webkit-playsinline loop preload="auto"></video><p class="stage-message" role="alert" hidden></p>`;
+  element.innerHTML = `${item.poster ? `<img src="${previewUrl(item)}" alt="">` : ''}<video playsinline webkit-playsinline loop preload="none"></video><p class="stage-message" role="alert" hidden></p>`;
   const video = element.querySelector('video');
   const image = element.querySelector('img');
-  const slide = { element, video, item, wanted: false };
-  if (image) image.addEventListener('load', () => { tintFrom(image, item.id); if (reels.items[reels.index] === item) tint(item); });
-  video.addEventListener('playing', () => element.classList.add('ready'));
+  const slide = { element, video, item, wanted: false, asked: false };
+  if (image) image.addEventListener('load', () => { tintFrom(image, item.id); if (current() === slide) tint(item); });
+  video.addEventListener('playing', () => { element.classList.add('ready'); if (current() === slide) loadAhead(slide); });
   video.addEventListener('timeupdate', () => { if (current() === slide && target === null) line(slide); });
   video.addEventListener('seeked', () => { target = null; });
-  for (const name of ['play', 'pause']) video.addEventListener(name, () => { if (current() === slide) root.classList.toggle('paused', video.paused); });
-  let retried = false;
-  const load = async () => {
-    try {
-      const { url } = await request('/api/media/' + item.id + '/link');
-      if (!element.isConnected) return;
-      video.src = url;
-      if (slide.wanted) begin(slide);
-    } catch (error) { show(error.message); }
-  };
+  video.addEventListener('play', () => { 
+    if (current() !== slide) return;
+    if (root.classList.contains('paused')) reveal(900);
+    root.classList.remove('paused');
+  });
+  video.addEventListener('pause', () => { if (current() === slide && !video.ended) { root.classList.add('paused'); reveal(); } });
   const show = text => { const message = element.querySelector('.stage-message'); message.textContent = text; message.hidden = false; };
+  let retried = false;
+  slide.load = (preload = 'auto', checked = false) => {
+    video.preload = preload;
+    if (slide.asked && !checked) return;
+    slide.asked = true;
+    const use = url => { if (!element.isConnected) return; video.src = url; if (slide.wanted) begin(slide); };
+    const direct = !checked && directUrl(item);
+    // Setting the address at once keeps the permission for sound that a tap or swipe gives.
+    if (direct) use(direct); else mediaLink(item).then(link => use(link.url)).catch(error => show(error.message));
+  };
   video.addEventListener('error', () => {
     if (!video.getAttribute('src')) return;
     if (retried) { show('This device could not play this video.'); return; }
     retried = true;
-    load();
+    slide.load('auto', true);
   });
   track.append(element);
-  load();
   return slide;
+}
+
+// The next video loads only after the current one is well ahead, so they do not compete for the connection or decoder.
+function loadAhead(slide) {
+  clearTimeout(aheadTimer);
+  const { video } = slide;
+  const check = () => {
+    if (current() !== slide || !reels.open) return;
+    const end = video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0;
+    if (end < Math.min(video.duration || 0, video.currentTime + 12) - 0.5) { aheadTimer = setTimeout(check, 700); return; }
+    const next = slides.get(reels.index + 1);
+    if (next) next.load(isTv() ? 'metadata' : 'auto');
+  };
+  aheadTimer = setTimeout(check, 500);
 }
 
 function begin(slide) {
   slide.wanted = true;
   slide.video.muted = muted;
+  if (!slide.asked) { slide.load(); return; }
+  slide.video.preload = 'auto';
   if (!slide.video.getAttribute('src')) return;
   const attempt = slide.video.play();
   if (attempt) attempt.catch(error => {
@@ -95,7 +135,7 @@ export function paintReel() {
   if (!item) return;
   $('.reel-top strong').textContent = reels.label;
   $('.reel-text h2').textContent = item.title;
-  $('.reel-text p').textContent = (item.collectionName ? item.collectionName + ' · ' : '') + ago(item.created) + ' · ' + (reels.index + 1) + ' of ' + reels.items.length;
+  $('.reel-text p').textContent = (item.collectionName ? item.collectionName + ' · ' : '') + ago(item.created) + (reels.pool ? '' : ' · ' + (reels.index + 1) + ' of ' + reels.items.length);
   $('.reel-hint').hidden = !isTv() || settings.get('reelHint', 0) > 4;
   for (const [action, on] of [['later', item.later], ['favourite', item.favourite]]) $('[data-reel="' + action + '"]').setAttribute('aria-pressed', String(Boolean(on)));
   $('[data-reel="favourite"]').hidden = !isOwner();
@@ -105,53 +145,67 @@ export function paintReel() {
 
 function place(offset = 0, animate = true) {
   track.classList.toggle('dragging', !animate);
-  reels.items.forEach((item, index) => {
-    const slide = slides.get(item.id);
-    if (slide) slide.element.style.transform = 'translate3d(0, calc(' + (index - reels.index) * 100 + '% + ' + offset + 'px), 0)';
-  });
+  for (const [index, slide] of slides) slide.element.style.transform = 'translate3d(0, calc(' + (index - reels.index) * 100 + '% + ' + offset + 'px), 0)';
 }
 
 function render() {
-  const keep = new Set();
-  for (const index of [reels.index, reels.index + 1, reels.index - 1]) {
-    const item = reels.items[index];
-    if (!item) continue;
-    keep.add(item.id);
-    if (!slides.has(item.id)) slides.set(item.id, makeSlide(item));
+  if (reels.pool) {
+    const id = reels.items[reels.index].id;
+    const recent = settings.get('recentReels', []).filter(old => old !== id).concat(id);
+    settings.set('recentReels', recent.slice(-Math.max(1, Math.floor(reels.pool.length * 0.7))));
+    // A random feed never ends: another random round is added before the last videos.
+    if (reels.index >= reels.items.length - 3) {
+      const last = reels.items.slice(-Math.min(6, reels.pool.length - 1)).map(item => item.id);
+      reels.items = reels.items.concat(freshOrder(reels.pool, last));
+    }
   }
-  for (const [id, slide] of slides) {
-    if (keep.has(id)) continue;
+  const keep = new Set([reels.index, reels.index + 1, reels.index - 1].filter(index => reels.items[index]));
+  for (const index of keep) if (!slides.has(index)) slides.set(index, makeSlide(reels.items[index]));
+  for (const [index, slide] of slides) {
+    if (keep.has(index)) continue;
     slide.video.removeAttribute('src');
     slide.video.load();
     slide.element.remove();
-    slides.delete(id);
+    slides.delete(index);
   }
-  for (const [id, slide] of slides) {
-    const active = id === reels.items[reels.index].id;
+  clearTimeout(aheadTimer);
+  for (const [index, slide] of slides) {
+    const active = index === reels.index;
     slide.element.inert = !active;
     slide.wanted = active;
-    if (active) begin(slide); else { slide.video.pause(); if (slide.video.readyState) slide.video.currentTime = 0; }
+    if (!active) { slide.video.pause(); if (slide.video.readyState) slide.video.currentTime = 0; }
   }
   target = null;
   tint(reels.items[reels.index]);
   root.classList.remove('paused');
   paintReel();
+  if (hides() && !root.classList.contains('quiet')) reveal(1500);
+  begin(current());
 }
 
-export function openReels(items, id, label) {
+// With `random`, the feed starts at `id` if there is one and then continues in a new random order.
+export function openReels(items, id, label, { random = false } = {}) {
   if (!items.length) return false;
-  const index = Math.max(0, items.findIndex(item => item.id === id));
-  const already = reels.open && reels.items[reels.index] && reels.items[reels.index].id === items[index].id;
-  if (already) return true;
+  if (reels.open && id && reels.items[reels.index].id === id) return true;
+  if (reels.open) closeReels();
+  reels.pool = random ? items : null;
+  if (random) {
+    const order = freshOrder(items, settings.get('recentReels', []));
+    const first = order.find(item => item.id === id);
+    items = first ? [first, ...order.filter(item => item !== first)] : order;
+  }
   reels.items = items;
-  reels.index = index;
+  reels.index = random ? 0 : Math.max(0, items.findIndex(item => item.id === id));
   reels.label = label;
   reels.open = true;
   root.hidden = false;
   document.querySelector('#app').inert = true;
   document.documentElement.classList.add('watching');
   settings.set('reelHint', settings.get('reelHint', 0) + 1);
+  // Names and buttons show briefly when Reels opens and then stay out of the way.
+  root.classList.remove('quiet');
   render();
+  reveal(isTv() ? 4000 : 2500);
   place(0, false);
   root.tabIndex = -1;
   root.focus({ preventScroll: true });
@@ -162,6 +216,8 @@ export function closeReels() {
   if (!reels.open) return;
   remember();
   reels.open = false;
+  clearTimeout(quietTimer);
+  clearTimeout(aheadTimer);
   for (const slide of slides.values()) { slide.video.removeAttribute('src'); slide.video.load(); }
   slides = new Map();
   track.textContent = '';
@@ -202,8 +258,9 @@ function skip(seconds) {
   const label = $('.reel-line b');
   label.textContent = clock(target) + ' / ' + clock(video.duration);
   label.classList.add('on');
+  root.classList.add('seeking');
   clearTimeout(seekTimer);
-  seekTimer = setTimeout(() => { video.currentTime = target; setTimeout(() => label.classList.remove('on'), 500); }, 180);
+  seekTimer = setTimeout(() => { video.currentTime = target; setTimeout(() => { label.classList.remove('on'); root.classList.remove('seeking'); }, 700); }, 180);
 }
 
 const actions = {
@@ -214,7 +271,10 @@ const actions = {
 };
 root.addEventListener('click', event => {
   const button = event.target.closest('[data-reel]');
-  if (button) { event.stopPropagation(); actions[button.dataset.reel](); }
+  if (!button) return;
+  event.stopPropagation();
+  if (!root.classList.contains('paused')) reveal(2500);
+  actions[button.dataset.reel]();
 });
 
 let press = null;
@@ -241,6 +301,7 @@ root.addEventListener('pointermove', event => {
     }
     return;
   }
+  if (event.pointerType === 'mouse' && !isTv() && (event.movementX || event.movementY)) reveal(1800);
   // Some projector remotes move a pointer instead of sending arrow keys.
   // A clear upward or downward stroke then changes the reel.
   if (!isTv() || event.pointerType !== 'mouse' || !settings.get('pointerRemote', true) || event.target.closest('button')) { stroke = { x: 0, y: 0, at: stroke.at }; return; }
@@ -276,12 +337,15 @@ root.addEventListener('wheel', event => {
 document.addEventListener('visibilitychange', () => { if (reels.open && document.visibilityState === 'hidden') { remember(true); const slide = current(); if (slide) slide.video.pause(); } });
 document.addEventListener('stillroom:item', ({ detail }) => {
   if (!reels.open) return;
-  reels.items = reels.items.map(item => item.id === detail.id ? byId(item.id) || item : item);
+  const fresh = item => item.id === detail.id ? byId(item.id) || item : item;
+  reels.items = reels.items.map(fresh);
+  if (reels.pool) reels.pool = reels.pool.map(fresh);
   paintReel();
 });
 
 export function reelKey(key, event) {
   if (!reels.open || document.querySelector('#sheet').open) return false;
+  if (event.key === 'Tab') reveal(4000);
   const buttons = $('.reel-side');
   const inside = buttons.contains(document.activeElement);
   const slide = current();
@@ -308,5 +372,6 @@ export function reelKey(key, event) {
   const typed = event.key && event.key.length === 1 ? event.key.toLowerCase() : null;
   if (typed === ' ' || typed === 'k') { pause(); return true; }
   if (typed === 'm') { actions.mute(); return true; }
+  if (typed === 'h') { settings.set('cleanReels', !hides()); refreshQuiet(); return true; }
   return false;
 }

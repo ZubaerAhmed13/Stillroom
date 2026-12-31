@@ -12,13 +12,46 @@ const posts = {
   '/api/playlists': ['library_save_playlist', ['name', 'items']]
 };
 
+const partSize = 8 * 1024 * 1024;
+// The owner's browser makes the lighter copy and sends it in parts, like an original.
+async function saveSmooth(request, url, bucket, id, finishing, call, readData) {
+  if (!bucket) throw new HttpError(503, 'Hosted media transfer is paused.');
+  const key = 'previews/' + id + '/smooth';
+  if (request.method === 'POST' && !finishing) {
+    await call('smooth_begin', { id, size: (await readData(request)).size });
+    const { uploadId } = await bucket.createMultipartUpload(key, { storageClass: 'Standard', httpMetadata: { contentType: 'video/mp4' } });
+    return { upload: uploadId, chunkSize: partSize };
+  }
+  if (request.method === 'PUT' && !finishing) {
+    const part = Number(url.searchParams.get('part'));
+    const upload = url.searchParams.get('upload');
+    if (!upload || upload.length > 1024 || !Number.isInteger(part) || part < 1 || part > 250) throw new HttpError(400, 'Invalid upload part.');
+    await call('require_owner');
+    const bytes = await uploadPartBytes(request);
+    if (part === 1 && !hasMediaSignature(bytes, 'video/mp4')) throw new HttpError(415, 'The smooth version must be an MP4 video.');
+    return { etag: (await bucket.resumeMultipartUpload(key, upload).uploadPart(part, bytes)).etag };
+  }
+  if (request.method === 'POST') {
+    const { upload, etags, size } = await readData(request);
+    if (typeof upload !== 'string' || !Array.isArray(etags) || !etags.length || etags.length > 250 || etags.some(etag => typeof etag !== 'string')) {
+      throw new HttpError(400, 'Invalid upload.');
+    }
+    await call('require_owner');
+    const object = await bucket.resumeMultipartUpload(key, upload).complete(etags.map((etag, index) => ({ partNumber: index + 1, etag })));
+    if (object.size !== size) { await bucket.delete(key); throw new HttpError(400, 'The smooth version could not be verified.'); }
+    return call('smooth_finish', { id, size });
+  }
+  throw new HttpError(404, 'Page not found.');
+}
+
 // Returns undefined for routes that belong to another part of the Worker.
 export async function serveLibrary(request, url, bucket, call, { readData, json, headers, keepCookie }) {
   const { pathname } = url;
   const { method } = request;
   if (pathname === '/api/library' && method === 'GET') {
     const { kept, ...home } = await call('library_home');
-    return json(home, 200, kept ? keepCookie() : {});
+    // Hosted media needs only the session cookie, so the page can skip asking for a link.
+    return json({ ...home, direct: true }, 200, kept ? keepCookie() : {});
   }
   if (method === 'POST' && pathname === '/api/pair/approve') {
     const { code } = await readData(request);
@@ -30,6 +63,8 @@ export async function serveLibrary(request, url, bucket, call, { readData, json,
     if (data.id !== undefined && !uuid.test(data.id)) throw new HttpError(400, 'Choose a library item.');
     return json(await call(action, data), pathname === '/api/playlists' ? 201 : 200);
   }
+  const smooth = /^\/api\/media\/([^/]+)\/smooth(\/finish)?$/.exec(pathname);
+  if (smooth && uuid.test(smooth[1])) return json(await saveSmooth(request, url, bucket, smooth[1], Boolean(smooth[2]), call, readData));
   const match = /^\/api\/(collections|playlists|media)\/([^/]+)(\/preview)?$/.exec(pathname);
   if (!match || !uuid.test(match[2])) return;
   const [, resource, id, preview] = match;

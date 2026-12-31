@@ -361,6 +361,15 @@ dialog h3 { margin-top: .5rem; font-size: 1rem; }
 .reel-line i { background: var(--mint); transform-origin: left; transform: scaleX(0); }
 .reel-line b { position: absolute; bottom: 2.5rem; left: 50%; transform: translateX(-50%); padding: .25rem .75rem; border-radius: 1rem; background: rgba(0, 0, 0, .75); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .15s; }
 .reel-line b.on { opacity: 1; }
+.reel-top, .reel-text, .reel-side, .reel-line { transition: opacity .3s; }
+.quiet .reel-top, .quiet .reel-text, .quiet .reel-side, .quiet .reel-line { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .35s, visibility 0s .35s; }
+.quiet.seeking .reel-line { opacity: 1; visibility: visible; transition: opacity .1s; }
+.quiet .reel-sound { opacity: .75; }
+/* Beside a wide video there is no dark edge, so the names need their own shade. */
+[data-layout="web"] #reels::after, [data-layout="tv"] #reels::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 45%; background: linear-gradient(transparent, rgba(0, 0, 0, .66)); pointer-events: none; transition: opacity .3s; }
+[data-layout] #reels.quiet::after { opacity: 0; }
+#reels .reel-text, #reels .reel-side, #reels .reel-line, #reels .reel-top { z-index: 1; }
+.layer.quiet { cursor: none; }
 
 /* Photos */
 #photo { background: radial-gradient(70% 90% at 50% 50%, var(--tint), #070a0a 120%); }
@@ -370,6 +379,7 @@ dialog h3 { margin-top: .5rem; font-size: 1rem; }
 .photo-frame.zoomed img { width: 220%; height: 220%; }
 .photo-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: .125rem; padding: calc(.375rem + env(safe-area-inset-top)) .5rem 1.5rem; background: linear-gradient(rgba(0, 0, 0, .6), transparent); transition: opacity .2s; }
 .bare .photo-top, .bare .photo-nav { opacity: 0; pointer-events: none; }
+#photo.bare { cursor: none; }
 .photo-nav { display: none; }
 
 /* Computers and tablets */

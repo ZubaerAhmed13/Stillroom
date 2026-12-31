@@ -89,6 +89,10 @@ export function openCatalog(directory) {
         PRAGMA user_version = 2;
       `);
     });
+    atomic(db, () => {
+      if (db.prepare('PRAGMA user_version').get().user_version >= 3) return;
+      db.exec('ALTER TABLE media ADD COLUMN smooth_at INTEGER; ALTER TABLE media ADD COLUMN smooth_bytes INTEGER; PRAGMA user_version = 3;');
+    });
   } catch (error) {
     db.close();
     throw error;

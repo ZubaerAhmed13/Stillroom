@@ -79,7 +79,8 @@ Deno.serve(async request => {
     }
 
     async function dispatch(command: string, input = data, asSession = session) {
-      const rpc = command.startsWith('storage_') ? 'stillroom_storage' : command.startsWith('library_') ? 'stillroom_library' : 'stillroom_dispatch';
+      const rpc = command.startsWith('storage_') ? 'stillroom_storage' : command.startsWith('library_') ? 'stillroom_library' :
+        command.startsWith('smooth_') ? 'stillroom_smooth' : 'stillroom_dispatch';
       const response = await fetch(url + '/rest/v1/rpc/' + rpc, {
         method: 'POST',
         headers: { apikey: serviceKey, authorization: 'Bearer ' + serviceKey, 'content-type': 'application/json' },
@@ -171,7 +172,7 @@ Deno.serve(async request => {
       'storage_trash', 'storage_restore', 'storage_remove', 'storage_removed',
       'library_home', 'library_progress', 'library_forget', 'library_later', 'library_pair_approve', 'library_preview_read',
       'library_preview_begin', 'library_preview_saved', 'library_bulk', 'library_delete_collection', 'library_delete_playlist',
-      'library_save_playlist']);
+      'library_save_playlist', 'smooth_read', 'smooth_begin', 'smooth_finish']);
     if (!commands.has(action)) return json({ error: 'Page not found.' }, 404);
     const result = await dispatch(action, action === 'invite' ? { email: data.email, token: randomToken() } : data);
     return json(result);
